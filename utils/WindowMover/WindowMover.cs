@@ -2,8 +2,8 @@
 
 // Hotkeys
 //   Win-LMB: Move window
-//   Win-RMB: Resize window
-//   Win-MMB: Maximize / restore window
+//   Win-MMB: Resize window
+//   Win-RMB: Maximize / restore window
 //   Win-Alt-RMB: Minimize window
 //   Win-Ctrl-RMB: Close window
 
@@ -388,7 +388,7 @@ class WindowMover : Form
             DebugLogger.Info("> Closing");
             actionHandled = CloseWindow();
         }
-        else if (button == MouseButton.Middle)
+        else if (button == MouseButton.Right)
         {
             DebugLogger.Info("> Toggling maximize");
             actionHandled = ToggleMaximize();
@@ -410,7 +410,7 @@ class WindowMover : Form
             case MouseButton.Left:
                 TryStartMoveDrag(hWnd, pt);
                 break;
-            case MouseButton.Right:
+            case MouseButton.Middle:
                 TryStartResizeDrag(hWnd, pt);
                 break;
         }
