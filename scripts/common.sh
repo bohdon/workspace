@@ -178,14 +178,27 @@ gather_apps() {
 }
 
 install_bashrc() {
-    comment="# source https://github.com/bohdon/workspace bashrc"
-    script="if [ -f $1 ]; then\n    . $1\nfi"
+    local src="${1/#$HOME\//\~/}"
+    local comment="# https://github.com/bohdon/workspace"
+    local line="[ -f $src ] && . $src"
 
-    if [[ -f $bashrc_file ]] && $(grep -Eq "$1" $bashrc_file); then
+    if [[ -f "$bashrc_file" ]] && grep -Fqx "$line" "$bashrc_file"; then
         echo "${grey}${bashrc_file} unchanged${reset}"
         return
     fi
 
-    echo -e "\n$comment\n$script" >> "$bashrc_file"
-    echo "Updated $bashrc_file"
+    if [[ -f "$bashrc_file" ]] && grep -Fqx "$comment" "$bashrc_file"; then
+        local tmp
+        tmp=$(mktemp)
+        awk -v c="$comment" -v line="$line" '
+            $0 == c { print; getline; print line; next }
+            { print }
+        ' "$bashrc_file" > "$tmp"
+        cat "$tmp" > "$bashrc_file" && rm -f "$tmp"
+        echo "Upgraded $bashrc_file"
+    else
+        [[ -s "$bashrc_file" ]] && printf '\n' >> "$bashrc_file"
+        printf '%s\n%s\n' "$comment" "$line" >> "$bashrc_file"
+        echo "Updated $bashrc_file"
+    fi
 }
