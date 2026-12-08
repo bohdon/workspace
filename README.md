@@ -6,14 +6,13 @@ Tools for setting up workspace preferences, installing common apps and developme
 
 Run in bash as administrator (Git for Windows) to clone and run the setup script.
 
-- `curl -fsSL https://raw.github.com/bohdon/workspace/main/install.sh | bash`
+```bash
+curl -fsSL https://raw.github.com/bohdon/workspace/main/install.sh | bash
+```
 
 ## Setup Script
 
-Run `setup.sh` to see the available commands.
-
-- `setup.sh apps` install common apps
-- `setup.sh ws` install workspace prefs and keybindings
+Run `./setup.sh` to select which apps and workspace prefs to install from an interactive menu.
 
 ## Gather Script
 
