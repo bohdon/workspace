@@ -11,7 +11,7 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
 elif [[ "$OSTYPE" == "cygwin" || "$OSTYPE" == "msys"* ]]; then
     platform="win"
     installer="choco"
-    bashrc_file="$HOME/.bash_profile"
+    bashrc_file="$HOME/.bashrc"
 elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
     platform="linux"
     installer="sudo apt-get"

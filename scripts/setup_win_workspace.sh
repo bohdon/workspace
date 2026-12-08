@@ -11,6 +11,10 @@ apply_workspace() {
 
     if selected chosen_ws "bashrc"; then
         install_bashrc "${workspace_dir}/prefs/shell/${platform}/bashrc"
+        if [[ ! -f "$HOME/.bash_profile" ]]; then
+            printf '[ -f ~/.bashrc ] && . ~/.bashrc\n' > "$HOME/.bash_profile"
+            echo "Created $HOME/.bash_profile"
+        fi
         cp "${workspace_dir}/prefs/shell/win/inputrc" "$HOME/.inputrc"
     fi
 
