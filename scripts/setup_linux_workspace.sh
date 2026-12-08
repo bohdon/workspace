@@ -3,7 +3,7 @@
 collect_workspace() {
     echo "Select workspace features"
     declare -ga chosen_ws=()
-    multiselect chosen_ws "bashrc" "Keybindings" "Caps Lock as Control" "VS Code prefs" "Zed prefs" "gitconfig"
+    multiselect chosen_ws "bashrc" "Keybindings" "Mouse prefs" "Caps Lock as Control" "VS Code prefs" "Zed prefs" "gitconfig"
 }
 
 apply_workspace() {
@@ -40,6 +40,14 @@ apply_workspace() {
         # change just the bg and fg colors
         gsettings set guake.style.font palette '#000000000000:#cccc00000000:#4e4e9a9a0606:#c4c4a0a00000:#34346565a4a4:#757550507b7b:#060698209a9a:#d3d3d7d7cfcf:#555557575353:#efef29292929:#8a8ae2e23434:#fcfce9e94f4f:#72729f9fcfcf:#adad7f7fa8a8:#3434e2e2e2e2:#eeeeeeeeecec:#9988a692a81a:#222222222222'
         gsettings set guake.style.background transparency 100
+    fi
+
+    if selected chosen_ws "Mouse prefs"; then
+        echo "Setting mouse preferences..."
+        # disable mouse acceleration
+        gsettings set org.gnome.desktop.peripherals.mouse accel-profile 'flat'
+        # set mouse speed to default 0.0
+        gsettings set org.gnome.desktop.peripherals.mouse speed 0.0
     fi
 
     if selected chosen_ws "Caps Lock as Control"; then
