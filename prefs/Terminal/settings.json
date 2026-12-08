@@ -11,7 +11,7 @@
   ],
   "alwaysShowNotificationIcon": false,
   "copyFormatting": "none",
-  "copyOnSelect": false,
+  "copyOnSelect": true,
   "defaultProfile": "{b13093d2-b61f-48a8-a561-558afd31b91c}",
   "initialCols": 140,
   "initialRows": 60,
