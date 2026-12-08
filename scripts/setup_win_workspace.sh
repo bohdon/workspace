@@ -15,8 +15,6 @@ apply_workspace() {
     fi
 
     if selected chosen_ws "Terminal prefs"; then
-        mkdir -p "$HOME/AppData/Local/Microsoft/WIndows Terminal/Fragments/$USERNAME"
-        cp -av "prefs/Terminal/settings.json" "$HOME/AppData/Local/Microsoft/WIndows Terminal/Fragments/$USERNAME/settings.json"
         powershell -ExecutionPolicy Bypass -File "prefs/Terminal/InstallTerminalSettings.ps1"
     fi
 

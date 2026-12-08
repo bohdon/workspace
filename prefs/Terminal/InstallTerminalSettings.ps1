@@ -1,110 +1,193 @@
-# A local custom settings.json is copied into Fragments, but not all
-# settings work there. This script installs the rest into the main settings.json
+# Merge prefs/Terminal/settings.json into Windows Terminal's main settings.json.
 
+param(
+    [string]$SettingsPath,
+    [string]$OverlayPath = (Join-Path $PSScriptRoot "settings.json"),
+    [switch]$SkipFragmentCleanup
+)
 
-# the bash profile from our local settings.json
-$defaultProfileGuid = "{b13093d2-b61f-48a8-a561-558afd31b91c}"
+$ErrorActionPreference = "Stop"
 
-# Win + ` to toggle show/hide terminal
-$bindingMarker = "User.globalSummon.51A3D78C"
-$binding = @'
-        {
-            "id": "User.globalSummon.51A3D78C",
-            "keys": "win+`"
-        },
-'@
+function Resolve-TerminalSettingsPath {
+    $candidates = @(
+        "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminal_*\LocalState\settings.json",
+        "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminalPreview_*\LocalState\settings.json",
+        "$env:LOCALAPPDATA\Microsoft\Windows Terminal\settings.json"
+    )
+    foreach ($pattern in $candidates) {
+        $match = Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+        if ($match) { return $match }
+    }
+    return $null
+}
 
-# dark mode, font size, starting dir
-$profileDefaults = @'
-    "defaults": {
-        "colorScheme": "Dark+",
-        "bellStyle": "none",
-        "font": {
-        "size": 11,
-        "weight": "semi-light"
-        },
-        "startingDirectory": "%USERPROFILE%"
-    },
-'@
+function Read-JsonFile([string]$Path) {
+    $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    # Strip full-line // comments so PowerShell 5.1 ConvertFrom-Json can parse JSONC settings files
+    $clean = [regex]::Replace($raw, '(?m)^\s*//.*$', '')
+    return ($clean | ConvertFrom-Json)
+}
 
-$initialCols = 140
-$initialRows = 60
+function Set-JsonProperty($Target, [string]$Name, $Value) {
+    if ($Target.PSObject.Properties[$Name]) {
+        $Target.$Name = $Value
+    } else {
+        $Target | Add-Member -NotePropertyName $Name -NotePropertyValue $Value
+    }
+}
 
-$installedAny = $false
+function Merge-JsonObject($Target, $Overlay) {
+    foreach ($prop in $Overlay.PSObject.Properties) {
+        $name = $prop.Name
+        $val = $prop.Value
+        $existing = $Target.PSObject.Properties[$name]
+        if ($existing -and ($existing.Value -is [PSCustomObject]) -and ($val -is [PSCustomObject])) {
+            Merge-JsonObject $existing.Value $val
+        } else {
+            Set-JsonProperty $Target $name $val
+        }
+    }
+}
 
+function Normalize-Keys($Keys) {
+    if ($Keys -is [System.Array]) {
+        return (($Keys | ForEach-Object { "$_".ToLowerInvariant() }) -join ",")
+    }
+    return "$Keys".ToLowerInvariant()
+}
 
-# read main settings file
-$settingsPath = Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminal_*\LocalState\settings.json" `
-    -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+if (-not $SettingsPath) {
+    $SettingsPath = Resolve-TerminalSettingsPath
+}
 
-if (-not $settingsPath) {
+if (-not $SettingsPath -or -not (Test-Path $SettingsPath)) {
     Write-Error "Windows Terminal settings.json not found"
     exit 1
 }
 
-$content = Get-Content $settingsPath -Raw
+if (-not (Test-Path $OverlayPath)) {
+    Write-Error "Overlay settings file not found: $OverlayPath"
+    exit 1
+}
 
+$target = Read-JsonFile $SettingsPath
+$overlay = Read-JsonFile $OverlayPath
+$beforeJson = $target | ConvertTo-Json -Depth 20
 
-# set default profile to bash
-$newDefaultProfileContent = "`"defaultProfile`": `"$defaultProfileGuid`""
-if ($content -notmatch [regex]::Escape($newDefaultProfileContent))
-{
-    if ($content -notmatch '"defaultProfile"\s*:\s*"\{[0-9a-fA-F-]+\}"') {`
-        Write-Error "Couldn't find defaultProfile to replace. Add one manually first."
-        exit 1
+# 1. Top-level scalar/simple properties (excluding metadata and structured sections)
+$skipTopLevel = @('$help', '$schema', 'actions', 'keybindings', 'profiles')
+foreach ($prop in $overlay.PSObject.Properties) {
+    if ($skipTopLevel -contains $prop.Name) { continue }
+    Set-JsonProperty $target $prop.Name $prop.Value
+}
+
+# 2. Merge actions (upsert by id)
+if ($overlay.PSObject.Properties['actions'] -and $overlay.actions) {
+    $actionsList = [System.Collections.ArrayList]::new()
+    if ($target.PSObject.Properties['actions'] -and $target.actions) {
+        foreach ($item in @($target.actions)) { [void]$actionsList.Add($item) }
     }
-    $content = $content -replace '"defaultProfile"\s*:\s*"\{[0-9a-fA-F-]+\}"', $newDefaultProfileContent
-    Write-Host "Set Terminal defaultProfile: $defaultProfileGuid"
-    $installedAny = $true
-}
-
-
-# initial cols/rows
-if ($content -notmatch 'initialRows') {
-    $content = $content -replace '("defaultProfile":.*)', "`$1`n    `"initialRows`": $initialRows,"
-    Write-Host "Set Terminal initialRows: $initialRows"
-    $installedAny = $true
-}
-if ($content -notmatch 'initialCols') {
-    $content = $content -replace '("defaultProfile":.*)', "`$1`n    `"initialCols`": $initialCols,"
-    Write-Host "Set Terminal initialCols: $initialCols"
-    $installedAny = $true
-}
-
-
-# add global summon keybinding
-if ($content -notmatch [regex]::Escape($bindingMarker))
-{
-    if ($content -notmatch '"keybindings"\s*:\s*\[') {
-        Write-Error "Couldn't find an 'keybindings' array to inject into. Add one manually first."
-        exit 1
+    foreach ($overlayAction in @($overlay.actions)) {
+        $idx = -1
+        for ($i = 0; $i -lt $actionsList.Count; $i++) {
+            if ($actionsList[$i].PSObject.Properties['id'] -and $actionsList[$i].id -eq $overlayAction.id) {
+                $idx = $i
+                break
+            }
+        }
+        if ($idx -ge 0) {
+            $actionsList[$idx] = $overlayAction
+        } else {
+            [void]$actionsList.Add($overlayAction)
+        }
     }
-    $content = $content -replace '("keybindings"\s*:\s*\[)', "`$1`n$binding"
-
-    Write-Host "Set Terminal global summon keybind"
-    $installedAny = $true
+    Set-JsonProperty $target 'actions' @($actionsList)
 }
 
-
-# add profile defaults
-if ($content -notmatch 'Dark\+')
-{
-    if ($content -notmatch '"profiles"\s*:\s*\{') {
-        Write-Error "Couldn't find an 'profiles' array to inject into. Add one manually first."
-        exit 1
+# 3. Merge keybindings (upsert by keys)
+if ($overlay.PSObject.Properties['keybindings'] -and $overlay.keybindings) {
+    $kbList = [System.Collections.ArrayList]::new()
+    if ($target.PSObject.Properties['keybindings'] -and $target.keybindings) {
+        foreach ($item in @($target.keybindings)) { [void]$kbList.Add($item) }
     }
-    $content = $content -replace '("defaults"\s*:\s*\{\}),', "" # remove empty defaults
-    $content = $content -replace '("profiles"\s*:\s*\{)', "`$1`n$profileDefaults"
-
-    Write-Host "Set Terminal default profile prefs"
-    $installedAny = $true
+    foreach ($overlayKb in @($overlay.keybindings)) {
+        $normKey = Normalize-Keys $overlayKb.keys
+        $idx = -1
+        for ($i = 0; $i -lt $kbList.Count; $i++) {
+            if ($kbList[$i].PSObject.Properties['keys'] -and (Normalize-Keys $kbList[$i].keys) -eq $normKey) {
+                $idx = $i
+                break
+            }
+        }
+        if ($idx -ge 0) {
+            $kbList[$idx] = $overlayKb
+        } else {
+            [void]$kbList.Add($overlayKb)
+        }
+    }
+    Set-JsonProperty $target 'keybindings' @($kbList)
 }
 
-if (-not $installedAny)
-{
-    Write-Host "Terminal prefs already installed"
+# 4. Merge profiles (defaults deep-merge + list upsert by guid)
+if ($overlay.PSObject.Properties['profiles'] -and $overlay.profiles) {
+    if (-not $target.PSObject.Properties['profiles'] -or -not $target.profiles) {
+        Set-JsonProperty $target 'profiles' ([PSCustomObject]@{ defaults = [PSCustomObject]@{}; list = @() })
+    }
+
+    if ($overlay.profiles.PSObject.Properties['defaults'] -and $overlay.profiles.defaults) {
+        if (-not $target.profiles.PSObject.Properties['defaults'] -or -not $target.profiles.defaults) {
+            Set-JsonProperty $target.profiles 'defaults' ([PSCustomObject]@{})
+        }
+        Merge-JsonObject $target.profiles.defaults $overlay.profiles.defaults
+    }
+
+    if ($overlay.profiles.PSObject.Properties['list'] -and $overlay.profiles.list) {
+        $profileList = [System.Collections.ArrayList]::new()
+        if ($target.profiles.PSObject.Properties['list'] -and $target.profiles.list) {
+            foreach ($item in @($target.profiles.list)) { [void]$profileList.Add($item) }
+        }
+        foreach ($overlayProfile in @($overlay.profiles.list)) {
+            $normGuid = "$($overlayProfile.guid)".ToLowerInvariant()
+            $idx = -1
+            for ($i = 0; $i -lt $profileList.Count; $i++) {
+                if ($profileList[$i].PSObject.Properties['guid'] -and "$($profileList[$i].guid)".ToLowerInvariant() -eq $normGuid) {
+                    $idx = $i
+                    break
+                }
+            }
+            if ($idx -ge 0) {
+                Merge-JsonObject $profileList[$idx] $overlayProfile
+                # Strip legacy fragment source tag so WT treats this as a normal user profile
+                if ($profileList[$idx].PSObject.Properties['source'] -and $profileList[$idx].source -eq $env:USERNAME) {
+                    $profileList[$idx].PSObject.Properties.Remove('source')
+                }
+            } else {
+                [void]$profileList.Add($overlayProfile)
+            }
+        }
+        Set-JsonProperty $target.profiles 'list' @($profileList)
+    }
+}
+
+# 5. Clean up legacy fragment file from the old setup
+if (-not $SkipFragmentCleanup) {
+    $legacyFragmentDir = Join-Path $env:LOCALAPPDATA "Microsoft\Windows Terminal\Fragments\$env:USERNAME"
+    $legacyFragmentFile = Join-Path $legacyFragmentDir "settings.json"
+    if (Test-Path $legacyFragmentFile) {
+        Remove-Item -Path $legacyFragmentFile -Force
+        Write-Host "Removed legacy Terminal fragment: $legacyFragmentFile"
+        if ((Get-ChildItem -Path $legacyFragmentDir -Force | Measure-Object).Count -eq 0) {
+            Remove-Item -Path $legacyFragmentDir -Force
+        }
+    }
+}
+
+$afterJson = $target | ConvertTo-Json -Depth 20
+if ($afterJson -eq $beforeJson) {
+    Write-Host "Terminal prefs already up to date"
     exit 0
 }
 
-# write new settings
-Set-Content -Path $settingsPath -Value $content -Encoding UTF8
+# Write UTF-8 without BOM
+[System.IO.File]::WriteAllText($SettingsPath, ($afterJson + "`n"), [System.Text.UTF8Encoding]::new($false))
+Write-Host "Updated Terminal settings: $SettingsPath"

@@ -13,16 +13,98 @@
   "copyFormatting": "none",
   "copyOnSelect": false,
   "defaultProfile": "{b13093d2-b61f-48a8-a561-558afd31b91c}",
-  "initialRows": 50,
+  "initialCols": 140,
+  "initialRows": 60,
   "keybindings": [
     {
       "id": "User.globalSummon.51A3D78C",
       "keys": "win+`"
+    },
+    {
+      "id": null,
+      "keys": "alt+enter"
+    },
+    {
+      "id": "Terminal.SwitchToTab0",
+      "keys": "alt+1"
+    },
+    {
+      "id": "Terminal.SwitchToTab1",
+      "keys": "alt+2"
+    },
+    {
+      "id": "Terminal.SwitchToTab2",
+      "keys": "alt+3"
+    },
+    {
+      "id": "Terminal.SwitchToTab3",
+      "keys": "alt+4"
+    },
+    {
+      "id": "Terminal.SwitchToTab4",
+      "keys": "alt+5"
+    },
+    {
+      "id": "Terminal.SwitchToTab5",
+      "keys": "alt+6"
+    },
+    {
+      "id": "Terminal.SwitchToTab6",
+      "keys": "alt+7"
+    },
+    {
+      "id": "Terminal.SwitchToTab7",
+      "keys": "alt+8"
+    },
+    {
+      "id": "Terminal.SwitchToLastTab",
+      "keys": "alt+9"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+1"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+2"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+3"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+4"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+5"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+6"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+7"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+8"
+    },
+    {
+      "id": null,
+      "keys": "ctrl+alt+9"
     }
   ],
   "profiles": {
     "defaults": {
+      "bellStyle": "none",
       "colorScheme": "Dark+",
+      "font": {
+        "size": 10,
+        "weight": "semi-light"
+      },
       "startingDirectory": "%USERPROFILE%"
     },
     "list": [
