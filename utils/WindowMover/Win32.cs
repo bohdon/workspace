@@ -27,8 +27,12 @@ static class Win32
     public const int WM_MBUTTONUP = 0x0208;
 
     // Hit-test values (move / resize edges/corners)
+    public const int HTLEFT = 10;
+    public const int HTRIGHT = 11;
+    public const int HTTOP = 12;
     public const int HTTOPLEFT = 13;
     public const int HTTOPRIGHT = 14;
+    public const int HTBOTTOM = 15;
     public const int HTBOTTOMLEFT = 16;
     public const int HTBOTTOMRIGHT = 17;
 
@@ -56,6 +60,20 @@ static class Win32
 
     // Monitor flags
     public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+
+    // Standard cursor IDs (IDC_* / OCR_* share the same values)
+    public const int OCR_NORMAL = 32512;
+    public const int OCR_IBEAM = 32513;
+    public const int OCR_CROSS = 32515;
+    public const int OCR_SIZENWSE = 32642;
+    public const int OCR_SIZENESW = 32643;
+    public const int OCR_SIZEWE = 32644;
+    public const int OCR_SIZENS = 32645;
+    public const int OCR_SIZEALL = 32646;
+    public const int OCR_HAND = 32649;
+
+    // SystemParametersInfo
+    public const uint SPI_SETCURSORS = 0x0057;
 
     // Virtual key codes (for GetAsyncKeyState modifier checks)
     public const byte VK_SHIFT = 0x10;
@@ -290,6 +308,21 @@ static class Win32
 
     [DllImport("user32.dll")]
     public static extern int SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr LoadCursorW(IntPtr hInstance, IntPtr lpCursorName);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr CopyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetSystemCursor(IntPtr hcur, uint id);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
 
     // Delegates & types
     public delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);

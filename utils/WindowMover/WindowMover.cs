@@ -174,6 +174,79 @@ static class DebugLogger
     }
 }
 
+static class CursorOverride
+{
+    private static readonly object Sync = new();
+    private static bool _active;
+
+    private static readonly uint[] OverriddenSlots =
+    [
+        Win32.OCR_NORMAL,
+        Win32.OCR_IBEAM,
+        Win32.OCR_CROSS,
+        Win32.OCR_SIZENWSE,
+        Win32.OCR_SIZENESW,
+        Win32.OCR_SIZEWE,
+        Win32.OCR_SIZENS,
+        Win32.OCR_SIZEALL,
+        Win32.OCR_HAND,
+    ];
+
+    /// <summary>
+    /// Temporarily replace common system cursors with the specified standard cursor (OCR_* / IDC_*).
+    /// </summary>
+    public static void Apply(int targetCursorId)
+    {
+        lock (Sync)
+        {
+            // Restore first if already overridden so LoadCursorW reads the real system cursor.
+            if (_active)
+            {
+                Win32.SystemParametersInfoW(Win32.SPI_SETCURSORS, 0, IntPtr.Zero, 0);
+                _active = false;
+            }
+
+            IntPtr src = Win32.LoadCursorW(IntPtr.Zero, (IntPtr)targetCursorId);
+            if (src == IntPtr.Zero) return;
+
+            // Make a private master copy before mutating any OCR_* slots.
+            IntPtr master = Win32.CopyIcon(src);
+            if (master == IntPtr.Zero) return;
+
+            try
+            {
+                foreach (uint slot in OverriddenSlots)
+                {
+                    IntPtr copy = Win32.CopyIcon(master);
+                    if (copy != IntPtr.Zero && !Win32.SetSystemCursor(copy, slot))
+                    {
+                        Win32.DestroyIcon(copy);
+                    }
+                }
+
+                _active = true;
+            }
+            finally
+            {
+                Win32.DestroyIcon(master);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Restore the user's configured Windows system cursors if currently overridden.
+    /// </summary>
+    public static void Restore()
+    {
+        lock (Sync)
+        {
+            if (!_active) return;
+            Win32.SystemParametersInfoW(Win32.SPI_SETCURSORS, 0, IntPtr.Zero, 0);
+            _active = false;
+        }
+    }
+}
+
 static class Program
 {
     /// <summary>Special value telling Windows to attach to the parent process</summary>iu
@@ -190,7 +263,11 @@ static class Program
         Application.ThreadException += (_, e) =>
             DebugLogger.Error($"Unhandled UI thread exception: {e.Exception}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            CursorOverride.Restore();
             DebugLogger.Error($"Unhandled exception (terminating={e.IsTerminating}): {e.ExceptionObject}");
+        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => CursorOverride.Restore();
 
         // Ctrl+C to shut down the app cleanly (instead of hard-terminating)
         Console.CancelKeyPress += (_, e) =>
@@ -557,6 +634,7 @@ class WindowMover : Form
             }
 
             _drag.Clear();
+            RunDeferred(CursorOverride.Restore);
             handled = true;
         }
 
@@ -695,6 +773,15 @@ class WindowMover : Form
         _drag.NativeDragStarted = false;
         MarkWinKeyUsed();
 
+        // Apply default arrow cursor while moving (deferred out of WH_MOUSE_LL).
+        RunDeferred(() =>
+        {
+            if (_drag.IsActive && _drag.SessionId == sessionId)
+            {
+                CursorOverride.Apply(Win32.OCR_NORMAL);
+            }
+        });
+
         // Run move SetWindowPos calls on a dedicated worker thread so:
         // 1. WH_MOUSE_LL never blocks on a slow target window
         // 2. Synchronous SetWindowPos naturally paces to the target's frame rate while
@@ -826,6 +913,13 @@ class WindowMover : Form
         MarkWinKeyUsed();
 
         int hitTest = _drag.HitTestVal;
+        int resizeCursor = hitTest switch
+        {
+            Win32.HTLEFT or Win32.HTRIGHT => Win32.OCR_SIZEWE,
+            Win32.HTTOP or Win32.HTBOTTOM => Win32.OCR_SIZENS,
+            Win32.HTTOPLEFT or Win32.HTBOTTOMRIGHT => Win32.OCR_SIZENWSE,
+            _ => Win32.OCR_SIZENESW,
+        };
         if (DebugLogger.VerboseEnabled)
         {
             DebugLogger.Verbose($"async[s{sessionId}] queueing StartNativeDrag hwnd={hWnd:X8} hitTest=HT{hitTest:X}");
@@ -838,6 +932,7 @@ class WindowMover : Form
                 {
                     DebugLogger.Verbose($"async[s{sessionId}] running StartNativeDrag hwnd={hWnd:X8}");
                 }
+                CursorOverride.Apply(resizeCursor);
                 _drag.NativeDragStarted = true;
                 StartNativeDrag(hWnd, hitTest, pt, initRect);
             }
@@ -850,13 +945,13 @@ class WindowMover : Form
 
     private static Win32.POINT SnapToEdge(Rectangle rect, int hitTest)
     {
-        int x = hitTest is Win32.HTTOPLEFT or Win32.HTBOTTOMLEFT ? rect.Left + 1
-            : hitTest is Win32.HTTOPRIGHT or Win32.HTBOTTOMRIGHT ? rect.Right - 1
+        int x = hitTest is Win32.HTLEFT or Win32.HTTOPLEFT or Win32.HTBOTTOMLEFT ? rect.Left + 1
+            : hitTest is Win32.HTRIGHT or Win32.HTTOPRIGHT or Win32.HTBOTTOMRIGHT ? rect.Right - 1
             : rect.Left + rect.Width / 2;
 
-        int y = hitTest is Win32.HTTOPLEFT or Win32.HTTOPRIGHT
-            ? rect.Top + 1
-            : rect.Bottom - 1;
+        int y = hitTest is Win32.HTTOP or Win32.HTTOPLEFT or Win32.HTTOPRIGHT ? rect.Top + 1
+            : hitTest is Win32.HTBOTTOM or Win32.HTBOTTOMLEFT or Win32.HTBOTTOMRIGHT ? rect.Bottom - 1
+            : rect.Top + rect.Height / 2;
 
         return new Win32.POINT { X = x, Y = y };
     }
@@ -1050,33 +1145,45 @@ class WindowMover : Form
         inOutRect.Y = hasSnapY ? snapY : inOutRect.Top;
     }
 
-    /// <summary>4-quadrant resize hit-test.</summary>
+    /// <summary>
+    /// 8-direction resize hit-test using a 3x3 grid:
+    /// outer middle-thirds select single-axis edge resize; center third falls back to 4 corners.
+    /// </summary>
     private int ComputeResizeHitTest(IntPtr hWnd, Win32.POINT cursorScreen)
     {
-        if (!Win32.GetClientRect(hWnd, out var client)) return Win32.HTBOTTOMRIGHT;
+        int w = Math.Max(1, _drag.InitRect.Width);
+        int h = Math.Max(1, _drag.InitRect.Height);
+        int relX = Math.Clamp(cursorScreen.X - _drag.InitRect.Left, 0, w);
+        int relY = Math.Clamp(cursorScreen.Y - _drag.InitRect.Top, 0, h);
 
-        int winLeft = _drag.InitRect.Left;
-        int winTop = _drag.InitRect.Top;
-        int relX = Math.Max(0, cursorScreen.X - winLeft);
-        int relY = Math.Max(0, cursorScreen.Y - winTop);
-        int cw = client.Width, ch = client.Height;
+        // 3x3 thirds: 0 = left/top third, 1 = middle third, 2 = right/bottom third
+        int col = relX * 3 < w ? 0 : (relX * 3 < w * 2 ? 1 : 2);
+        int row = relY * 3 < h ? 0 : (relY * 3 < h * 2 ? 1 : 2);
 
-        DebugLogger.Info($"resize hit-test: client: ({winLeft},{winTop}) {cw}x{ch} mouseRel: ({relX},{relY})");
+        DebugLogger.Info(
+            $"resize hit-test: rect=({_drag.InitRect.Left},{_drag.InitRect.Top}) {w}x{h} " +
+            $"mouseRel=({relX},{relY}) cell=({row},{col})");
 
-        if (cw < 1) cw = 1;
-        if (ch < 1) ch = 1;
-        int cx = cw / 2, cy = ch / 2;
+        if (col == 1 && row == 1)
+        {
+            bool left = relX < w / 2;
+            bool top = relY < h / 2;
+            return top
+                ? (left ? Win32.HTTOPLEFT : Win32.HTTOPRIGHT)
+                : (left ? Win32.HTBOTTOMLEFT : Win32.HTBOTTOMRIGHT);
+        }
 
-        bool left = relX < cx;
-        bool right = !left;
-        bool top = relY < cy;
-        bool bottom = !top;
-
-        DebugLogger.Info($"resize hit-test: quadrant L: {left} R: {right} T: {top} B: {bottom}");
-
-        return top
-            ? (left ? Win32.HTTOPLEFT : Win32.HTTOPRIGHT)
-            : (left ? Win32.HTBOTTOMLEFT : Win32.HTBOTTOMRIGHT);
+        return (row, col) switch
+        {
+            (0, 0) => Win32.HTTOPLEFT,
+            (0, 1) => Win32.HTTOP,
+            (0, 2) => Win32.HTTOPRIGHT,
+            (1, 0) => Win32.HTLEFT,
+            (1, 2) => Win32.HTRIGHT,
+            (2, 0) => Win32.HTBOTTOMLEFT,
+            (2, 1) => Win32.HTBOTTOM,
+            _ => Win32.HTBOTTOMRIGHT,
+        };
     }
 
     // Helpers
@@ -1134,6 +1241,7 @@ class WindowMover : Form
         DebugLogger.Info("shutting down");
         base.OnFormClosing(e);
         _moveSession?.End();
+        CursorOverride.Restore();
         if (_mouseHookHandle != IntPtr.Zero) Win32.UnhookWindowsHookEx(_mouseHookHandle);
         if (_keyboardHookHandle != IntPtr.Zero) Win32.UnhookWindowsHookEx(_keyboardHookHandle);
         _trayIcon?.Dispose();
