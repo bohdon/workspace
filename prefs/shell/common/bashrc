@@ -2,6 +2,9 @@
 # add ~/bin and workspace/bin to PATH
 export PATH="$PATH:$HOME/bin:${workspace_dir}/bin"
 
+# shared utilities (multiselect, selected, confirm, link)
+. "${workspace_dir}/prefs/shell/common/utils.sh"
+
 # cd aliases
 alias ..='cd ..'
 alias ...='cd ../..'

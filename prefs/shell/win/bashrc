@@ -32,8 +32,16 @@ alias insights='start ${UE_ROOT}/Engine/Binaries/Win64/UnrealInsights.exe'
 alias uba='${UE_ROOT}/Engine/Binaries/Win64/UnrealBuildAccelerator/x64/UbaVisualizer.exe'
 alias ue-appdata='code "${HOME}/AppData/Roaming/Unreal Engine/" "${HOME}/AppData/Local/Unreal Engine/" "${HOME}/AppData/Local/UnrealBuildTool/" "${HOME}/AppData/Local/UnrealGameSync/"'
 alias ue-logs='code "${UE_PROJ_ROOT}/Saved/Logs" "${UE_ROOT}/Engine/Programs/AutomationTool/Saved/Logs" "${UE_ROOT}/Engine/Programs/UnrealBuildTool"'
-alias game='start "${UE_PROJ_ROOT}/Saved/StagedBuilds/Windows/${UE_PROJ_NAME}.exe" -log'
-alias server='start "${UE_PROJ_ROOT}/Saved/StagedBuilds/WindowsServer/${UE_PROJ_NAME}Server.exe" -log'
+
+_ue-launch() {
+    local sub="$1" exe="$2"; shift 2
+    local base="Saved/StagedBuilds"
+    if [[ "$1" == "-a" ]]; then base="Artifacts"; shift; fi
+    start "${UE_PROJ_ROOT}/${base}/${sub}/${exe}" -log "$@"
+}
+
+game()   { _ue-launch Windows "${UE_PROJ_NAME}.exe" "$@"; }
+server() { _ue-launch WindowsServer "${UE_PROJ_NAME}Server.exe" "$@"; }
 
 ue-cmd() {
     "${UE_ROOT}/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" "${UE_PROJ_NAME}" -stdout -FullStdOutLogOutput "$@"
@@ -115,6 +123,104 @@ ue-package() {
 ue-package-server() {
     platform="Win64"
     ue-package "$1" "${UE_PROJ_NAME} Stage ${platform};${UE_PROJ_NAME} Stage ${platform} Server"
+}
+
+# Sync latest Horde staged builds to {UE_PROJ_ROOT}/Artifacts/<Platform>
+# Requires UE_HORDE_URL (and optionally UE_HORDE_STREAM) to be set in project env
+# Usage: horde-sync [-r|--run] [changelist]
+horde-sync() {
+    if [[ -z "${UE_HORDE_URL}" ]]; then
+        echo "UE_HORDE_URL is not set."
+        return 1
+    fi
+    if ! command -v horde >/dev/null 2>&1; then
+        echo "horde CLI not found in PATH. Install 'Horde (Command-Line)' via Unreal Toolbox or ${UE_HORDE_URL} -> Tools."
+        return 1
+    fi
+
+    local server="${UE_HORDE_URL%/}"
+    local proj_lower="${UE_PROJ_NAME,,}"
+    local stream="${UE_HORDE_STREAM:-${proj_lower}-main}"
+    local cl=""
+    local run=false
+
+    for arg in "$@"; do
+        case "$arg" in
+            -r|--run) run=true ;;
+            *[!0-9]*) echo "Usage: horde-sync [-r|--run] [changelist]"; return 1 ;;
+            *) cl="$arg" ;;
+        esac
+    done
+
+    local cl_query=""
+    if [[ -n "$cl" ]]; then
+        cl_query="&minCommit=${cl}&maxCommit=${cl}"
+    fi
+
+    local url="${server}/api/v2/artifacts?streamId=${stream}&type=staged-build&count=50${cl_query}"
+    local json
+    json=$(curl -fsS "$url") || { echo "Failed to query Horde at ${url}"; return 1; }
+
+    local -a platforms=() names=() changes=() ids=() labels=()
+    local plat name change id
+    while IFS=$'\t' read -r plat name change id; do
+        [[ -z "$id" ]] && continue
+        platforms+=("$plat")
+        names+=("$name")
+        changes+=("$change")
+        ids+=("$id")
+        labels+=("${plat} (${name}, CL ${change})")
+    done < <(printf '%s' "$json" | awk '
+        {
+            n = split($0, items, /\{"id":"/)
+            for (i = 2; i <= n; i++) {
+                item = items[i]
+                id = item; sub(/".*/, "", id)
+                name = ""; if (match(item, /"name":"[^"]*"/)) { name = substr(item, RSTART + 8, RLENGTH - 9) }
+                if (name == "" || seen[name]++) continue
+                cl = ""; if (match(item, /"change":[0-9]+/)) { cl = substr(item, RSTART + 9, RLENGTH - 9) }
+                plat = name; if (match(item, /"Platform=[^"]*"/)) { plat = substr(item, RSTART + 10, RLENGTH - 11) }
+                printf "%s\t%s\t%s\t%s\n", plat, name, cl, id
+            }
+        }
+    ')
+
+    if [[ ${#ids[@]} -eq 0 ]]; then
+        echo "No staged-build artifacts found in stream '${stream}'${cl:+ at CL $cl}."
+        return 1
+    fi
+
+    echo "Select builds to sync from ${stream}:"
+    local -a chosen=()
+    multiselect chosen "${labels[@]}"
+
+    if [[ ${#chosen[@]} -eq 0 ]]; then
+        return 0
+    fi
+
+    local -a synced=()
+    local i
+    for i in "${!ids[@]}"; do
+        selected chosen "${labels[$i]}" || continue
+        local out_dir="${UE_PROJ_ROOT}/Artifacts/${platforms[$i]}"
+        mkdir -p "$out_dir"
+        local win_out_dir
+        win_out_dir=$(cygpath -w "$out_dir" 2>/dev/null || echo "$out_dir")
+
+        echo "Syncing ${names[$i]} (CL ${changes[$i]}, id ${ids[$i]}) -> ${win_out_dir}"
+        UE_HORDE_URL="${server}" horde workspace sync -Root="${win_out_dir}" -Artifact="${ids[$i]}" || return 1
+        synced+=("${platforms[$i]}")
+    done
+
+    if [[ "$run" == "true" ]]; then
+        selected synced "WindowsServer" && server -a
+        selected synced "Windows" && game -a
+    fi
+}
+
+# Sync selected Horde builds and launch them
+horde-run() {
+    horde-sync --run "$@"
 }
 
 # Parse for d, t, or s and return `Development+Test+Shipping`
