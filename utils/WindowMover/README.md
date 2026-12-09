@@ -5,14 +5,14 @@ a modifier.
 
 ## Hotkeys
 
-| Combo                        | Action                    |
-|------------------------------|---------------------------|
-| `Win` + Left-drag            | Move window               |
-| `Win` + Middle-drag          | Resize window             |
-| `Win` + Right-click          | Maximize / restore window |
-| `Win` + `Alt` + Right-click  | Minimize window           |
-| `Win` + `Ctrl` + Right-click | Close window              |
-| Hold `Shift` while moving    | Snap to screen edges      |
+| Combo                                | Action                    |
+|--------------------------------------|---------------------------|
+| `Win` + Left-drag                    | Move window               |
+| `Win` + Middle-drag                  | Resize window             |
+| `Win` + Right-click                  | Maximize / restore window |
+| `Win` + `Alt` + Right-click          | Minimize window           |
+| `Win` + `Ctrl` + Right-click         | Close window              |
+| Hold `Shift` while moving / resizing | Snap to screen edges      |
 
 ## Requirements
 

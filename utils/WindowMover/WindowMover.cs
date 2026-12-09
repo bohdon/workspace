@@ -328,28 +328,30 @@ class WindowMover : Form
 
     private int _dragSessionId;
 
-    /// <summary>Active background move worker state (Move drags only).</summary>
-    private MoveDragSession _moveSession;
+    /// <summary>Active background SetWindowPos worker state (Move drags, and Resize drags when Shift-snapping).</summary>
+    private DragWorkerSession _dragWorker;
 
-    private sealed class MoveDragSession
+    private sealed class DragWorkerSession
     {
         public readonly object Sync = new();
         public readonly IntPtr Target;
         public readonly Rectangle InitRect;
         public readonly int SessionId;
+        public readonly bool AllowResize;
         public Rectangle PendingRect;
         public bool HasPending;
         public int CoalescedCount;
         public bool Ended;
 
-        public MoveDragSession(IntPtr target, Rectangle initRect, int sessionId)
+        public DragWorkerSession(IntPtr target, Rectangle initRect, int sessionId, bool allowResize)
         {
             Target = target;
             InitRect = initRect;
             SessionId = sessionId;
+            AllowResize = allowResize;
         }
 
-        public void QueueMove(Rectangle rect)
+        public void QueueRect(Rectangle rect)
         {
             lock (Sync)
             {
@@ -409,6 +411,9 @@ class WindowMover : Form
         /// <summary>corner/edge hit-test value for resize.</summary>
         public int HitTestVal;
 
+        /// <summary>Whether this resize drag is delegated to Windows' native modal loop (false when Shift-snapping).</summary>
+        public bool UseNativeResize;
+
         /// <summary>Whether StartNativeDrag actually posted WM_NCLBUTTONDOWN for this session.</summary>
         public bool NativeDragStarted;
 
@@ -424,6 +429,7 @@ class WindowMover : Form
             InitRect = default;
             ShouldSnap = false;
             HitTestVal = 0;
+            UseNativeResize = false;
             NativeDragStarted = false;
         }
     }
@@ -620,12 +626,13 @@ class WindowMover : Form
         {
             DebugLogger.Info($"{button} release - ending drag session");
 
-            if (_drag.Type == DragType.Move)
+            if (_dragWorker != null)
             {
-                _moveSession?.End();
-                _moveSession = null;
+                _dragWorker.End();
+                _dragWorker = null;
             }
-            else if (_drag.Type == DragType.Resize && _drag.NativeDragStarted)
+
+            if (_drag.NativeDragStarted)
             {
                 // We own termination now (see StopNativeDrag) rather than relying on
                 // the real physical up-event reaching the target, so it's safe - and
@@ -652,8 +659,9 @@ class WindowMover : Form
     {
         if (!_drag.IsActive || _drag.Target == IntPtr.Zero) return false;
 
-        if (_drag.Type == DragType.Resize)
+        if (_drag.Type == DragType.Resize && _drag.UseNativeResize)
         {
+            _drag.CurrentPos = mouse.pt;
             if (DebugLogger.VerboseEnabled)
             {
                 Win32.GetCursorPos(out var cursorPt);
@@ -666,9 +674,7 @@ class WindowMover : Form
             return false;
         }
 
-        // handle drag moves directly with SetWindowPos
-        // (resize is done by handing off input to the window)
-
+        // handle move drags (and Shift-snapped resize drags) directly with SetWindowPos
         // update current pos so we can toggle snapping even without mouse movement
         _drag.CurrentPos = mouse.pt;
 
@@ -676,7 +682,7 @@ class WindowMover : Form
         {
             Win32.GetCursorPos(out var cursorPt);
             DebugLogger.Verbose(
-                $"move[s{_drag.SessionId} Move] hookPt={mouse.pt} cursorPt={cursorPt} " +
+                $"move[s{_drag.SessionId} {_drag.Type}] hookPt={mouse.pt} cursorPt={cursorPt} " +
                 $"delta=({mouse.pt.X - _drag.StartPos.X},{mouse.pt.Y - _drag.StartPos.Y}) snap={_drag.ShouldSnap}");
         }
 
@@ -690,13 +696,20 @@ class WindowMover : Form
         // ignore any synthetic keystrokes we injected
         if (Win32.IsDummyInput(kb)) return false;
 
-        // refresh dragged window pos when shift (snapping) changes
-        if (_drag is { IsActive: true, Type: DragType.Move } &&
+        // refresh dragged window pos/size when shift (snapping) changes
+        if (_drag.IsActive &&
             kb.vkCode is Win32.VK_LSHIFT or Win32.VK_RSHIFT &&
             !_drag.ShouldSnap)
         {
             _drag.ShouldSnap = true;
-            UpdateDraggedWindowPos();
+            if (_drag.Type == DragType.Resize && _drag.UseNativeResize)
+            {
+                SwitchResizeToSetWindowPos();
+            }
+            else
+            {
+                UpdateDraggedWindowPos();
+            }
         }
 
         return false;
@@ -706,13 +719,16 @@ class WindowMover : Form
     {
         if (Win32.IsDummyInput(kb)) return false;
 
-        // refresh dragged window pos when shift (snapping) changes
-        if (_drag is { IsActive: true, Type: DragType.Move } &&
+        // refresh dragged window pos/size when shift (snapping) changes
+        if (_drag.IsActive &&
             kb.vkCode is Win32.VK_LSHIFT or Win32.VK_RSHIFT &&
             _drag.ShouldSnap)
         {
             _drag.ShouldSnap = false;
-            UpdateDraggedWindowPos();
+            if (_drag.Type == DragType.Move || !_drag.UseNativeResize)
+            {
+                UpdateDraggedWindowPos();
+            }
         }
 
         if (kb.vkCode is Win32.VK_LWIN or Win32.VK_RWIN && _usedWinKey)
@@ -787,40 +803,57 @@ class WindowMover : Form
         // 2. Synchronous SetWindowPos naturally paces to the target's frame rate while
         //    coalescing intermediate mouse moves (avoiding SWP_ASYNCWINDOWPOS queue backlog /
         //    slow-motion replay in heavy apps like VS Code).
-        _moveSession?.End();
-        var session = new MoveDragSession(hWnd, initRect, sessionId);
-        _moveSession = session;
-        Task.Run(() => RunMoveWorker(session));
+        StartDragWorker(hWnd, initRect, sessionId, allowResize: false, focusWindow: true);
 
         // use SetWindowPos instead of relying on the target window here,
         // trying to spoof HTCAPTION mouse input is not as reliable as it is for resize.
         // This also lets us move unmovable-windows in rare but useful situations.
     }
 
+    private void StartDragWorker(IntPtr hWnd, Rectangle initRect, int sessionId, bool allowResize, bool focusWindow)
+    {
+        _dragWorker?.End();
+        var session = new DragWorkerSession(hWnd, initRect, sessionId, allowResize);
+        _dragWorker = session;
+        Task.Run(() => RunDragWorker(session, focusWindow));
+    }
+
     /// <summary>
-    /// Update the current position of the dragged window, applying snapping if necessary.
-    /// Coalesces into the active background move worker so WH_MOUSE_LL never blocks.
+    /// Update the current position (or size, when Shift-snapping a resize) of the dragged window,
+    /// applying edge snapping if Shift is held. Coalesces into the background worker.
     /// </summary>
     private void UpdateDraggedWindowPos()
     {
         int deltaX = _drag.CurrentPos.X - _drag.StartPos.X;
         int deltaY = _drag.CurrentPos.Y - _drag.StartPos.Y;
 
-        Rectangle newRect = _drag.InitRect with { X = _drag.InitRect.Left + deltaX, Y = _drag.InitRect.Top + deltaY };
-
-        if (_drag.ShouldSnap)
+        Rectangle newRect;
+        if (_drag.Type == DragType.Resize)
         {
-            SnapToEdges(ref newRect);
+            newRect = ComputeResizedRect(_drag.InitRect, deltaX, deltaY, _drag.HitTestVal, _drag.ShouldSnap);
+        }
+        else
+        {
+            newRect = _drag.InitRect with { X = _drag.InitRect.Left + deltaX, Y = _drag.InitRect.Top + deltaY };
+            if (_drag.ShouldSnap)
+            {
+                SnapToEdges(ref newRect);
+            }
         }
 
-        _moveSession?.QueueMove(newRect);
+        _dragWorker?.QueueRect(newRect);
     }
 
-    private void RunMoveWorker(MoveDragSession session)
+    private void RunDragWorker(DragWorkerSession session, bool focusWindow)
     {
         try
         {
-            FocusWindowForDrag(session.Target, session.InitRect, asyncCalls: false);
+            if (focusWindow)
+            {
+                FocusWindowForDrag(session.Target, session.InitRect, asyncCalls: false);
+            }
+
+            uint flags = Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER | (session.AllowResize ? 0 : Win32.SWP_NOSIZE);
 
             while (true)
             {
@@ -849,8 +882,10 @@ class WindowMover : Form
 
                 long t0 = DebugLogger.VerboseEnabled ? Stopwatch.GetTimestamp() : 0;
                 IntPtr res = Win32.SetWindowPos(session.Target, IntPtr.Zero,
-                    rect.Left, rect.Top, 0, 0,
-                    Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER);
+                    rect.Left, rect.Top,
+                    session.AllowResize ? rect.Width : 0,
+                    session.AllowResize ? rect.Height : 0,
+                    flags);
 
                 if (DebugLogger.VerboseEnabled)
                 {
@@ -870,7 +905,7 @@ class WindowMover : Form
         }
         catch (Exception ex)
         {
-            DebugLogger.Error($"RunMoveWorker[s{session.SessionId}] failed: {ex}");
+            DebugLogger.Error($"RunDragWorker[s{session.SessionId}] failed: {ex}");
         }
     }
 
@@ -899,6 +934,9 @@ class WindowMover : Form
 
     private void StartResizeDrag(IntPtr hWnd, Win32.POINT pt, Rectangle initRect)
     {
+        bool shouldSnap = IsKeyDown(Win32.VK_SHIFT);
+        bool useNative = !shouldSnap;
+
         int sessionId = ++_dragSessionId;
         _drag.IsActive = true;
         _drag.SessionId = sessionId;
@@ -906,10 +944,13 @@ class WindowMover : Form
         _drag.Type = DragType.Resize;
         _drag.Target = hWnd;
         _drag.StartPos = pt;
+        _drag.CurrentPos = pt;
         _drag.InitRect = initRect;
+        _drag.ShouldSnap = shouldSnap;
+        _drag.UseNativeResize = useNative;
         _drag.HitTestVal = ComputeResizeHitTest(hWnd, pt);
         _drag.NativeDragStarted = false;
-        DebugLogger.Info($"> Starting drag resize: quadrant hit-test: HT{Hex8(_drag.HitTestVal)} -> hWnd: {hWnd:X8}");
+        DebugLogger.Info($"> Starting drag resize: hit-test: HT{Hex8(_drag.HitTestVal)} native: {useNative} -> hWnd: {hWnd:X8}");
         MarkWinKeyUsed();
 
         int hitTest = _drag.HitTestVal;
@@ -920,27 +961,74 @@ class WindowMover : Form
             Win32.HTTOPLEFT or Win32.HTBOTTOMRIGHT => Win32.OCR_SIZENWSE,
             _ => Win32.OCR_SIZENESW,
         };
-        if (DebugLogger.VerboseEnabled)
+
+        if (useNative)
         {
-            DebugLogger.Verbose($"async[s{sessionId}] queueing StartNativeDrag hwnd={hWnd:X8} hitTest=HT{hitTest:X}");
-        }
-        RunDeferred(() =>
-        {
-            if (_drag.IsActive && _drag.SessionId == sessionId)
+            if (DebugLogger.VerboseEnabled)
             {
-                if (DebugLogger.VerboseEnabled)
+                DebugLogger.Verbose($"async[s{sessionId}] queueing StartNativeDrag hwnd={hWnd:X8} hitTest=HT{hitTest:X}");
+            }
+            RunDeferred(() =>
+            {
+                if (_drag.IsActive && _drag.SessionId == sessionId)
                 {
-                    DebugLogger.Verbose($"async[s{sessionId}] running StartNativeDrag hwnd={hWnd:X8}");
+                    CursorOverride.Apply(resizeCursor);
+                    if (_drag.UseNativeResize)
+                    {
+                        if (DebugLogger.VerboseEnabled)
+                        {
+                            DebugLogger.Verbose($"async[s{sessionId}] running StartNativeDrag hwnd={hWnd:X8}");
+                        }
+                        _drag.NativeDragStarted = true;
+                        StartNativeDrag(hWnd, hitTest, pt, initRect);
+                    }
                 }
-                CursorOverride.Apply(resizeCursor);
-                _drag.NativeDragStarted = true;
-                StartNativeDrag(hWnd, hitTest, pt, initRect);
-            }
-            else if (DebugLogger.VerboseEnabled)
+                else if (DebugLogger.VerboseEnabled)
+                {
+                    DebugLogger.Verbose($"async[s{sessionId}] skipped StartNativeDrag (active={_drag.IsActive} curSession={_drag.SessionId})");
+                }
+            });
+        }
+        else
+        {
+            RunDeferred(() =>
             {
-                DebugLogger.Verbose($"async[s{sessionId}] skipped StartNativeDrag (active={_drag.IsActive} curSession={_drag.SessionId})");
-            }
-        });
+                if (_drag.IsActive && _drag.SessionId == sessionId)
+                {
+                    CursorOverride.Apply(resizeCursor);
+                }
+            });
+            StartDragWorker(hWnd, initRect, sessionId, allowResize: true, focusWindow: true);
+            UpdateDraggedWindowPos();
+        }
+    }
+
+    /// <summary>
+    /// Transition an active native resize drag into our SetWindowPos worker when Shift snapping is engaged.
+    /// </summary>
+    private void SwitchResizeToSetWindowPos()
+    {
+        DebugLogger.Info($"Switching resize drag [s{_drag.SessionId}] from native to SetWindowPos for snapping");
+
+        _drag.UseNativeResize = false;
+        if (_drag.NativeDragStarted)
+        {
+            StopNativeDrag(_drag.Target, _drag.HitTestVal);
+            _drag.NativeDragStarted = false;
+        }
+
+        if (Win32.GetWindowRect(_drag.Target, out var rect))
+        {
+            _drag.InitRect = new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height);
+        }
+        if (Win32.GetCursorPos(out var curPt))
+        {
+            _drag.StartPos = curPt;
+            _drag.CurrentPos = curPt;
+        }
+
+        StartDragWorker(_drag.Target, _drag.InitRect, _drag.SessionId, allowResize: true, focusWindow: false);
+        UpdateDraggedWindowPos();
     }
 
     private static Win32.POINT SnapToEdge(Rectangle rect, int hitTest)
@@ -1096,6 +1184,58 @@ class WindowMover : Form
     }
 
     /// <summary>
+    /// Compute the resized rectangle for the active edge(s) of hitTest, optionally snapping those
+    /// edges to the monitor work area.
+    /// </summary>
+    private static Rectangle ComputeResizedRect(Rectangle initRect, int deltaX, int deltaY, int hitTest, bool shouldSnap)
+    {
+        const int minSize = 100;
+
+        bool movesLeft = hitTest is Win32.HTLEFT or Win32.HTTOPLEFT or Win32.HTBOTTOMLEFT;
+        bool movesRight = hitTest is Win32.HTRIGHT or Win32.HTTOPRIGHT or Win32.HTBOTTOMRIGHT;
+        bool movesTop = hitTest is Win32.HTTOP or Win32.HTTOPLEFT or Win32.HTTOPRIGHT;
+        bool movesBottom = hitTest is Win32.HTBOTTOM or Win32.HTBOTTOMLEFT or Win32.HTBOTTOMRIGHT;
+
+        int left = initRect.Left + (movesLeft ? deltaX : 0);
+        int right = initRect.Right + (movesRight ? deltaX : 0);
+        int top = initRect.Top + (movesTop ? deltaY : 0);
+        int bottom = initRect.Bottom + (movesBottom ? deltaY : 0);
+
+        if (shouldSnap)
+        {
+            var center = new Win32.POINT
+            {
+                X = (left + right) / 2,
+                Y = (top + bottom) / 2
+            };
+            IntPtr hMonitor = Win32.MonitorFromPoint(center, Win32.MONITOR_DEFAULTTONEAREST);
+            var mi = new Win32.MONITORINFO { cbSize = Marshal.SizeOf<Win32.MONITORINFO>() };
+            if (Win32.GetMonitorInfoW(hMonitor, ref mi))
+            {
+                var work = mi.rcWork;
+                if (movesLeft && Math.Abs(left - work.Left) < SNAP_DISTANCE) left = work.Left;
+                if (movesRight && Math.Abs(work.Right - right) < SNAP_DISTANCE) right = work.Right;
+                if (movesTop && Math.Abs(top - work.Top) < SNAP_DISTANCE) top = work.Top;
+                if (movesBottom && Math.Abs(work.Bottom - bottom) < SNAP_DISTANCE) bottom = work.Bottom;
+            }
+        }
+
+        if (right - left < minSize)
+        {
+            if (movesLeft) left = right - minSize;
+            else right = left + minSize;
+        }
+
+        if (bottom - top < minSize)
+        {
+            if (movesTop) top = bottom - minSize;
+            else bottom = top + minSize;
+        }
+
+        return Rectangle.FromLTRB(left, top, right, bottom);
+    }
+
+    /// <summary>
     /// Snap a window to the edges of the screen using SetWindowPos
     /// </summary>
     private static void SnapToEdges(ref Rectangle inOutRect)
@@ -1240,7 +1380,7 @@ class WindowMover : Form
     {
         DebugLogger.Info("shutting down");
         base.OnFormClosing(e);
-        _moveSession?.End();
+        _dragWorker?.End();
         CursorOverride.Restore();
         if (_mouseHookHandle != IntPtr.Zero) Win32.UnhookWindowsHookEx(_mouseHookHandle);
         if (_keyboardHookHandle != IntPtr.Zero) Win32.UnhookWindowsHookEx(_keyboardHookHandle);
