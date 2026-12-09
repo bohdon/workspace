@@ -38,11 +38,13 @@ static class Win32
     public const int SW_RESTORE = 9;
 
     // SetWindowPos flags
+    public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
     // Window styles
-    public const int GWLP_STYLE = -12;
+    public const int GWLP_STYLE = -16;
     public const uint WS_THICKFRAME = 0x00040000;
 
     // Mouse hook type for SetWindowsHookExW
@@ -260,6 +262,9 @@ static class Win32
 
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);

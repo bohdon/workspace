@@ -22,7 +22,7 @@ a modifier.
 ## Running
 
 ```
-WindowMover.exe [--log <path>]
+WindowMover.exe [--log <path>] [--verbose | -v]
 ```
 
 Runs headless in the system tray.
@@ -39,11 +39,22 @@ Runs headless in the system tray.
   Failed detections (`Win`+click on the desktop) pass the click through untouched.
 - Some windows are excluded from all actions (`Progman`, `WorkerW`, `XamlExplorerHostIslandWindow`) to avoid grabbing
   desktop/shell surfaces.
-- Use `--log <path>` for file logging (off by default)
+- Use `--log <path>` for file logging and `--verbose` / `-v` for verbose mouse position & async drag logs (both off by default)
 
 ## Build
 
 ```bash
-cd utils/ahk/WindowMover
 dotnet publish -c Release --self-contained false
+```
+
+Or build and run:
+
+```bash
+dotnet run -c Release
+```
+
+with file / verbose logging:
+
+```bash
+dotnet run -c Release -- -v --log WindowMover.log
 ```

@@ -14,6 +14,8 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace WindowMover;
@@ -22,15 +24,25 @@ static class DebugLogger
 {
     private enum Level
     {
+        Verbose,
         Info,
         Warn,
         Error
     }
 
-    // Guards both console writes (so colored lines aren't interleaved/torn by other threads) and file appends.
+    // Guards both console writes (so colored lines aren't interleaved/torn by other threads) and file writes.
     private static readonly object Sync = new();
 
-    private static string _logPath = "";
+    private static StreamWriter _logWriter;
+
+    public static bool VerboseEnabled { get; private set; }
+
+    /// <summary>Verbose diagnostic message - only logged when --verbose / -v is enabled.</summary>
+    public static void Verbose(string msg)
+    {
+        if (!VerboseEnabled) return;
+        Log(Level.Verbose, msg);
+    }
 
     /// <summary>Plain info message - no prefix added.</summary>
     public static void Info(string msg) => Log(Level.Info, msg);
@@ -41,12 +53,39 @@ static class DebugLogger
     /// <summary>Error message, shown in red.</summary>
     public static void Error(string msg) => Log(Level.Error, msg);
 
+    /// <summary>Enable or disable verbose logging.</summary>
+    public static void SetVerbose(bool enabled) => VerboseEnabled = enabled;
+
     /// <summary>Enable file logging to a specific path.</summary>
     public static void SetLogPath(string path)
     {
         lock (Sync)
         {
-            _logPath = path;
+            _logWriter?.Dispose();
+            _logWriter = null;
+
+            if (!string.IsNullOrEmpty(path))
+            {
+                try
+                {
+                    var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                    _logWriter = new StreamWriter(fs, Encoding.UTF8) { AutoFlush = true };
+                }
+                catch
+                {
+                    // tried
+                }
+            }
+        }
+    }
+
+    /// <summary>Flush and close the log file stream if open.</summary>
+    public static void Close()
+    {
+        lock (Sync)
+        {
+            _logWriter?.Dispose();
+            _logWriter = null;
         }
     }
 
@@ -54,6 +93,7 @@ static class DebugLogger
     {
         string prefix = level switch
         {
+            Level.Verbose => "[V] ",
             Level.Warn => "Warning: ",
             Level.Error => "Error: ",
             _ => ""
@@ -68,11 +108,11 @@ static class DebugLogger
         {
             WriteColored(level, line);
 
-            if (_logPath != "")
+            if (_logWriter != null)
             {
                 try
                 {
-                    File.AppendAllText(_logPath, line + Environment.NewLine);
+                    _logWriter.WriteLine(line);
                 }
                 catch
                 {
@@ -92,7 +132,13 @@ static class DebugLogger
         }
 
         ConsoleColor original = Console.ForegroundColor;
-        Console.ForegroundColor = level == Level.Error ? ConsoleColor.Red : ConsoleColor.Yellow;
+        Console.ForegroundColor = level switch
+        {
+            Level.Error => ConsoleColor.Red,
+            Level.Warn => ConsoleColor.Yellow,
+            Level.Verbose => ConsoleColor.DarkGray,
+            _ => original
+        };
         try
         {
             Console.WriteLine(line);
@@ -154,26 +200,33 @@ static class Program
             Application.Exit();
         };
 
-        // Parse --log <path> from command line; file logging is off by default.
+        // Parse --log <path> and --verbose / -v from command line; both are off by default.
         string logPath = "";
+        bool verbose = false;
         string[] args = Environment.GetCommandLineArgs();
-        for (int i = 0; i < args.Length; i++)
+        for (int i = 1; i < args.Length; i++)
         {
             if (string.Equals(args[i], "--log", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
-                logPath = args[i + 1];
-                break;
+                logPath = args[++i];
+            }
+            else if (string.Equals(args[i], "--verbose", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(args[i], "-v", StringComparison.OrdinalIgnoreCase))
+            {
+                verbose = true;
             }
         }
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         DebugLogger.SetLogPath(logPath);
-        DebugLogger.Info("WindowMover started.");
+        DebugLogger.SetVerbose(verbose);
+        DebugLogger.Info($"WindowMover started (verbose={verbose}).");
         Console.WriteLine(logPath != ""
-            ? $"WindowMover running in system tray. Log: {logPath}"
-            : "WindowMover running in system tray. File logging disabled");
+            ? $"WindowMover running in system tray. Log: {logPath} (verbose={verbose})"
+            : $"WindowMover running in system tray. File logging disabled (verbose={verbose})");
         Application.Run(new WindowMover());
+        DebugLogger.Close();
         Console.WriteLine("WindowMover shut down.");
     }
 }
@@ -196,6 +249,51 @@ class WindowMover : Form
     /// <summary>Drag session state</summary>
     private DragOperation _drag;
 
+    private int _dragSessionId;
+
+    /// <summary>Active background move worker state (Move drags only).</summary>
+    private MoveDragSession _moveSession;
+
+    private sealed class MoveDragSession
+    {
+        public readonly object Sync = new();
+        public readonly IntPtr Target;
+        public readonly Rectangle InitRect;
+        public readonly int SessionId;
+        public Rectangle PendingRect;
+        public bool HasPending;
+        public int CoalescedCount;
+        public bool Ended;
+
+        public MoveDragSession(IntPtr target, Rectangle initRect, int sessionId)
+        {
+            Target = target;
+            InitRect = initRect;
+            SessionId = sessionId;
+        }
+
+        public void QueueMove(Rectangle rect)
+        {
+            lock (Sync)
+            {
+                if (Ended) return;
+                PendingRect = rect;
+                HasPending = true;
+                CoalescedCount++;
+                Monitor.Pulse(Sync);
+            }
+        }
+
+        public void End()
+        {
+            lock (Sync)
+            {
+                Ended = true;
+                Monitor.Pulse(Sync);
+            }
+        }
+    }
+
     public enum DragType
     {
         Move,
@@ -206,6 +304,12 @@ class WindowMover : Form
     {
         /// <summary>Is a drag currently active?</summary>
         public bool IsActive;
+
+        /// <summary>Monotonic id for this drag session, used to guard deferred callbacks.</summary>
+        public int SessionId;
+
+        /// <summary>The mouse button that initiated this drag.</summary>
+        public MouseButton Button;
 
         /// <summary>The type of drag operation.</summary>
         public DragType Type;
@@ -228,15 +332,22 @@ class WindowMover : Form
         /// <summary>corner/edge hit-test value for resize.</summary>
         public int HitTestVal;
 
+        /// <summary>Whether StartNativeDrag actually posted WM_NCLBUTTONDOWN for this session.</summary>
+        public bool NativeDragStarted;
+
         public void Clear()
         {
             IsActive = false;
+            SessionId = 0;
+            Button = default;
+            Type = default;
             Target = IntPtr.Zero;
             StartPos = default;
             CurrentPos = default;
             InitRect = default;
             ShouldSnap = false;
             HitTestVal = 0;
+            NativeDragStarted = false;
         }
     }
 
@@ -405,16 +516,17 @@ class WindowMover : Form
         IntPtr hWnd = RootWindowFromPoint(pt);
         DebugLogger.DumpWindow("Drag start cursor", hWnd);
 
-        switch (button)
+        bool dragStarted = button switch
         {
-            case MouseButton.Left:
-                TryStartMoveDrag(hWnd, pt);
-                break;
-            case MouseButton.Middle:
-                TryStartResizeDrag(hWnd, pt);
-                break;
-        }
+            MouseButton.Left => TryStartMoveDrag(hWnd, pt),
+            MouseButton.Middle => TryStartResizeDrag(hWnd, pt),
+            _ => false
+        };
 
+        if (!dragStarted)
+            return false;
+
+        _activeMouseDowns.Add(button);
         return true;
     }
 
@@ -427,24 +539,31 @@ class WindowMover : Form
 
         bool handled = false;
 
-        if (_drag.IsActive)
+        if (_drag.IsActive && _drag.Button == button)
         {
             DebugLogger.Info($"{button} release - ending drag session");
 
-            // We own termination now (see StopNativeDrag) rather than relying on
-            // the real physical up-event reaching the target, so it's safe - and
-            // necessary for the Win+RMB resize case - to swallow this.
-            StopNativeDrag(_drag.Target, _drag.HitTestVal);
-            _drag.Clear();
+            if (_drag.Type == DragType.Move)
+            {
+                _moveSession?.End();
+                _moveSession = null;
+            }
+            else if (_drag.Type == DragType.Resize && _drag.NativeDragStarted)
+            {
+                // We own termination now (see StopNativeDrag) rather than relying on
+                // the real physical up-event reaching the target, so it's safe - and
+                // necessary for the Win+MMB resize case - to swallow this.
+                StopNativeDrag(_drag.Target, _drag.HitTestVal);
+            }
 
+            _drag.Clear();
             handled = true;
         }
 
-        // swallow any mouse-ups for matching mouse-downs
-        if (_activeMouseDowns.Contains(button))
+        // Only swallow mouse-ups for matching mouse-downs we actually swallowed.
+        if (_activeMouseDowns.Remove(button))
         {
             DebugLogger.Info($"{button} release - consumed");
-            _activeMouseDowns.Remove(button);
             handled = true;
         }
 
@@ -453,13 +572,35 @@ class WindowMover : Form
 
     private bool OnMouseMove(Win32.MSLLHOOKSTRUCT mouse)
     {
-        if (!_drag.IsActive || _drag.Target == IntPtr.Zero || _drag.Type != DragType.Move) return false;
+        if (!_drag.IsActive || _drag.Target == IntPtr.Zero) return false;
+
+        if (_drag.Type == DragType.Resize)
+        {
+            if (DebugLogger.VerboseEnabled)
+            {
+                Win32.GetCursorPos(out var cursorPt);
+                Win32.GetWindowRect(_drag.Target, out var actualRect);
+                DebugLogger.Verbose(
+                    $"move[s{_drag.SessionId} Resize] hookPt={mouse.pt} cursorPt={cursorPt} " +
+                    $"actual=({actualRect.Left},{actualRect.Top}) {actualRect.Width}x{actualRect.Height} hwnd={_drag.Target:X8}");
+            }
+
+            return false;
+        }
 
         // handle drag moves directly with SetWindowPos
         // (resize is done by handing off input to the window)
 
         // update current pos so we can toggle snapping even without mouse movement
         _drag.CurrentPos = mouse.pt;
+
+        if (DebugLogger.VerboseEnabled)
+        {
+            Win32.GetCursorPos(out var cursorPt);
+            DebugLogger.Verbose(
+                $"move[s{_drag.SessionId} Move] hookPt={mouse.pt} cursorPt={cursorPt} " +
+                $"delta=({mouse.pt.X - _drag.StartPos.X},{mouse.pt.Y - _drag.StartPos.Y}) snap={_drag.ShouldSnap}");
+        }
 
         UpdateDraggedWindowPos();
 
@@ -473,7 +614,8 @@ class WindowMover : Form
 
         // refresh dragged window pos when shift (snapping) changes
         if (_drag is { IsActive: true, Type: DragType.Move } &&
-            kb.vkCode is Win32.VK_LSHIFT or Win32.VK_RSHIFT)
+            kb.vkCode is Win32.VK_LSHIFT or Win32.VK_RSHIFT &&
+            !_drag.ShouldSnap)
         {
             _drag.ShouldSnap = true;
             UpdateDraggedWindowPos();
@@ -488,7 +630,8 @@ class WindowMover : Form
 
         // refresh dragged window pos when shift (snapping) changes
         if (_drag is { IsActive: true, Type: DragType.Move } &&
-            kb.vkCode is Win32.VK_LSHIFT or Win32.VK_RSHIFT)
+            kb.vkCode is Win32.VK_LSHIFT or Win32.VK_RSHIFT &&
+            _drag.ShouldSnap)
         {
             _drag.ShouldSnap = false;
             UpdateDraggedWindowPos();
@@ -496,12 +639,9 @@ class WindowMover : Form
 
         if (kb.vkCode is Win32.VK_LWIN or Win32.VK_RWIN && _usedWinKey)
         {
-            if (_usedWinKey)
-            {
-                // don't swallow Win up (so key state doesn't break), but suppress
-                // start menu from showing by injecting a fake tap of the Ctrl key
-                Win32.SuppressStartMenu();
-            }
+            // don't swallow Win up (so key state doesn't break), but suppress
+            // start menu from showing by injecting a fake tap of the Ctrl key
+            Win32.SuppressStartMenu();
 
             DebugLogger.Info($"Win key release (used: {_usedWinKey})");
             _usedWinKey = false;
@@ -530,28 +670,40 @@ class WindowMover : Form
         }
 
         Win32.GetWindowRect(hWnd, out var rect);
-        _drag.InitRect = new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height);
+        var initRect = new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height);
         DebugLogger.Info(
             $"TryStartMoveDrag: pt: ({pt.X}, {pt.Y}), rect: ({rect.Left},{rect.Top}) {rect.Width}x{rect.Height}");
 
-        StartMoveDrag(pt);
+        StartMoveDrag(hWnd, pt, initRect);
         return true;
     }
 
-    private void StartMoveDrag(Win32.POINT pt)
+    private void StartMoveDrag(IntPtr hWnd, Win32.POINT pt, Rectangle initRect)
     {
-        IntPtr hWnd = RootWindowFromPoint(pt);
         DebugLogger.Info($"> Starting move drag: hWnd: {hWnd:X8}");
 
+        int sessionId = ++_dragSessionId;
         _drag.IsActive = true;
+        _drag.SessionId = sessionId;
+        _drag.Button = MouseButton.Left;
         _drag.Type = DragType.Move;
         _drag.Target = hWnd;
         _drag.StartPos = pt;
         _drag.CurrentPos = pt;
+        _drag.InitRect = initRect;
         _drag.ShouldSnap = IsKeyDown(Win32.VK_SHIFT);
+        _drag.NativeDragStarted = false;
         MarkWinKeyUsed();
 
-        FocusWindowForDrag(hWnd);
+        // Run move SetWindowPos calls on a dedicated worker thread so:
+        // 1. WH_MOUSE_LL never blocks on a slow target window
+        // 2. Synchronous SetWindowPos naturally paces to the target's frame rate while
+        //    coalescing intermediate mouse moves (avoiding SWP_ASYNCWINDOWPOS queue backlog /
+        //    slow-motion replay in heavy apps like VS Code).
+        _moveSession?.End();
+        var session = new MoveDragSession(hWnd, initRect, sessionId);
+        _moveSession = session;
+        Task.Run(() => RunMoveWorker(session));
 
         // use SetWindowPos instead of relying on the target window here,
         // trying to spoof HTCAPTION mouse input is not as reliable as it is for resize.
@@ -560,6 +712,7 @@ class WindowMover : Form
 
     /// <summary>
     /// Update the current position of the dragged window, applying snapping if necessary.
+    /// Coalesces into the active background move worker so WH_MOUSE_LL never blocks.
     /// </summary>
     private void UpdateDraggedWindowPos()
     {
@@ -573,10 +726,65 @@ class WindowMover : Form
             SnapToEdges(ref newRect);
         }
 
-        Win32.SetWindowPos(_drag.Target, IntPtr.Zero,
-            newRect.Left, newRect.Top,
-            newRect.Width, newRect.Height,
-            Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER);
+        _moveSession?.QueueMove(newRect);
+    }
+
+    private void RunMoveWorker(MoveDragSession session)
+    {
+        try
+        {
+            FocusWindowForDrag(session.Target, session.InitRect, asyncCalls: false);
+
+            while (true)
+            {
+                Rectangle rect;
+                int coalesced;
+                bool done;
+
+                lock (session.Sync)
+                {
+                    while (!session.HasPending && !session.Ended)
+                    {
+                        Monitor.Wait(session.Sync);
+                    }
+
+                    if (!session.HasPending)
+                    {
+                        break;
+                    }
+
+                    rect = session.PendingRect;
+                    coalesced = session.CoalescedCount;
+                    session.HasPending = false;
+                    session.CoalescedCount = 0;
+                    done = session.Ended;
+                }
+
+                long t0 = DebugLogger.VerboseEnabled ? Stopwatch.GetTimestamp() : 0;
+                IntPtr res = Win32.SetWindowPos(session.Target, IntPtr.Zero,
+                    rect.Left, rect.Top, 0, 0,
+                    Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER);
+
+                if (DebugLogger.VerboseEnabled)
+                {
+                    double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                    int err = res == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+                    Win32.GetWindowRect(session.Target, out var actualRect);
+                    DebugLogger.Verbose(
+                        $"drag[s{session.SessionId}] SetWindowPos ({ms:F1}ms, coalesced={coalesced}) " +
+                        $"target=({rect.Left},{rect.Top}) {rect.Width}x{rect.Height} " +
+                        $"actual=({actualRect.Left},{actualRect.Top}) {actualRect.Width}x{actualRect.Height} " +
+                        $"diff=({actualRect.Left - rect.Left},{actualRect.Top - rect.Top}) ok={res != IntPtr.Zero}" +
+                        (err != 0 ? $" err={err}" : ""));
+                }
+
+                if (done) break;
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"RunMoveWorker[s{session.SessionId}] failed: {ex}");
+        }
     }
 
     /// <summary>
@@ -595,26 +803,49 @@ class WindowMover : Form
         DebugLogger.Info($"DetectResize: WS_THICKFRAME: {hasFrame} style: 0x{style:X8}");
 
         Win32.GetWindowRect(hWnd, out var rect);
-        _drag.InitRect = new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height);
+        var initRect = new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height);
         DebugLogger.Info($"DetectResize: rect: {rect.Left},{rect.Top}) {rect.Width}x{rect.Height}");
 
-        StartResizeDrag(pt);
+        StartResizeDrag(hWnd, pt, initRect);
         return true;
     }
 
-    private void StartResizeDrag(Win32.POINT pt)
+    private void StartResizeDrag(IntPtr hWnd, Win32.POINT pt, Rectangle initRect)
     {
-        IntPtr hWnd = RootWindowFromPoint(pt);
-        _drag.HitTestVal = ComputeResizeHitTest(hWnd, pt);
-        DebugLogger.Info($"> Starting drag resize: quadrant hit-test: HT{Hex8(_drag.HitTestVal)} -> hWnd: {hWnd:X8}");
-
+        int sessionId = ++_dragSessionId;
         _drag.IsActive = true;
+        _drag.SessionId = sessionId;
+        _drag.Button = MouseButton.Middle;
         _drag.Type = DragType.Resize;
         _drag.Target = hWnd;
         _drag.StartPos = pt;
+        _drag.InitRect = initRect;
+        _drag.HitTestVal = ComputeResizeHitTest(hWnd, pt);
+        _drag.NativeDragStarted = false;
+        DebugLogger.Info($"> Starting drag resize: quadrant hit-test: HT{Hex8(_drag.HitTestVal)} -> hWnd: {hWnd:X8}");
         MarkWinKeyUsed();
 
-        StartNativeDrag(hWnd, _drag.HitTestVal, pt);
+        int hitTest = _drag.HitTestVal;
+        if (DebugLogger.VerboseEnabled)
+        {
+            DebugLogger.Verbose($"async[s{sessionId}] queueing StartNativeDrag hwnd={hWnd:X8} hitTest=HT{hitTest:X}");
+        }
+        RunDeferred(() =>
+        {
+            if (_drag.IsActive && _drag.SessionId == sessionId)
+            {
+                if (DebugLogger.VerboseEnabled)
+                {
+                    DebugLogger.Verbose($"async[s{sessionId}] running StartNativeDrag hwnd={hWnd:X8}");
+                }
+                _drag.NativeDragStarted = true;
+                StartNativeDrag(hWnd, hitTest, pt, initRect);
+            }
+            else if (DebugLogger.VerboseEnabled)
+            {
+                DebugLogger.Verbose($"async[s{sessionId}] skipped StartNativeDrag (active={_drag.IsActive} curSession={_drag.SessionId})");
+            }
+        });
     }
 
     private static Win32.POINT SnapToEdge(Rectangle rect, int hitTest)
@@ -638,15 +869,14 @@ class WindowMover : Form
     /// thread until release, and SendMessage would block ours (the global mouse hook)
     /// for that whole time, stalling input system-wide.
     /// </summary>
-    private void StartNativeDrag(IntPtr hWnd, int hitTest, Win32.POINT pt)
+    private void StartNativeDrag(IntPtr hWnd, int hitTest, Win32.POINT pt, Rectangle initRect)
     {
-        FocusWindowForDrag(hWnd);
-        Win32.ReleaseCapture();
+        FocusWindowForDrag(hWnd, initRect);
 
         // Some apps re-derive their own hit test from these coordinates instead
         // of trusting wParam, so the point needs to genuinely sit on the border for
         // the desired edge/corner - not just "somewhere in the right quadrant".
-        var edgePt = SnapToEdge(_drag.InitRect, hitTest);
+        var edgePt = SnapToEdge(initRect, hitTest);
         DebugLogger.Info($"posting LBUTTONDOWN at {edgePt} (snapped from {pt})");
         int lparam = (edgePt.X & 0xFFFF) | ((edgePt.Y & 0xFFFF) << 16);
 
@@ -655,27 +885,36 @@ class WindowMover : Form
     }
 
     /// <summary>
-    /// Restore (if maximized), bring to front, and give keyboard focus to the target window.
+    /// Restore (if maximized) and bring to front the target window without blocking the hook thread.
     /// </summary>
-    public void FocusWindowForDrag(IntPtr hWnd)
+    public void FocusWindowForDrag(IntPtr hWnd, Rectangle initRect, bool asyncCalls = true)
     {
-        if (IsZoomed(hWnd))
+        bool zoomed = IsZoomed(hWnd);
+        if (zoomed)
         {
-            Win32.ShowWindow(hWnd, Win32.SW_RESTORE);
+            bool restored = asyncCalls
+                ? Win32.ShowWindowAsync(hWnd, Win32.SW_RESTORE)
+                : Win32.ShowWindow(hWnd, Win32.SW_RESTORE);
 
             // preserve pre-restore size to make the transition feel seamless
-            if (_drag.Target == hWnd)
+            uint flags = Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER | (asyncCalls ? Win32.SWP_ASYNCWINDOWPOS : 0);
+            IntPtr swpRes = Win32.SetWindowPos(hWnd, IntPtr.Zero,
+                initRect.Left, initRect.Top,
+                initRect.Width, initRect.Height,
+                flags);
+
+            if (DebugLogger.VerboseEnabled)
             {
-                Win32.SetWindowPos(hWnd, IntPtr.Zero,
-                    _drag.InitRect.Left, _drag.InitRect.Top,
-                    _drag.InitRect.Width, _drag.InitRect.Height,
-                    Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER);
+                DebugLogger.Verbose(
+                    $"FocusWindowForDrag: zoomed=true restore(async={asyncCalls})={restored} " +
+                    $"SetWindowPos={swpRes != IntPtr.Zero} rect=({initRect.Left},{initRect.Top}) {initRect.Width}x{initRect.Height}");
             }
         }
 
-        if (Win32.SetForegroundWindow(hWnd))
+        bool fg = Win32.SetForegroundWindow(hWnd);
+        if (DebugLogger.VerboseEnabled)
         {
-            Win32.SetFocus(hWnd);
+            DebugLogger.Verbose($"FocusWindowForDrag: hwnd={hWnd:X8} zoomed={zoomed} SetForegroundWindow={fg}");
         }
     }
 
@@ -715,8 +954,9 @@ class WindowMover : Form
     {
         IntPtr hWnd = GetTargetWindow();
         if (!CanModifyWin(hWnd)) return false;
-        DebugLogger.Info($"ToggleMaximize: hWnd: {hWnd:X8} isZoomed: {IsZoomed(hWnd)}");
-        Win32.ShowWindow(hWnd, IsZoomed(hWnd) ? Win32.SW_RESTORE : Win32.SW_MAXIMIZE);
+        bool zoomed = IsZoomed(hWnd);
+        DebugLogger.Info($"ToggleMaximize: hWnd: {hWnd:X8} isZoomed: {zoomed}");
+        RunDeferred(() => Win32.ShowWindowAsync(hWnd, zoomed ? Win32.SW_RESTORE : Win32.SW_MAXIMIZE));
         return true;
     }
 
@@ -729,7 +969,7 @@ class WindowMover : Form
         IntPtr hWnd = GetTargetWindow();
         if (!CanModifyWin(hWnd)) return false;
         DebugLogger.Info($"Minimize: hWnd: {hWnd:X8}");
-        Win32.ShowWindow(hWnd, Win32.SW_MINIMIZE);
+        RunDeferred(() => Win32.ShowWindowAsync(hWnd, Win32.SW_MINIMIZE));
         return true;
     }
 
@@ -744,8 +984,20 @@ class WindowMover : Form
         DebugLogger.Info($"Close: hWnd: {hWnd:X8}");
         // PostMessage, not SendMessage: closing may pop a "save changes?" dialog,
         // which would otherwise block our hook until the user responds to it.
-        Win32.PostMessageW(hWnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        RunDeferred(() => Win32.PostMessageW(hWnd, Win32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero));
         return true;
+    }
+
+    /// <summary>
+    /// Post work to the UI message loop so WH_MOUSE_LL returns immediately.
+    /// </summary>
+    private void RunDeferred(Action action)
+    {
+        if (IsDisposed) return;
+        if (IsHandleCreated)
+            BeginInvoke(action);
+        else
+            action();
     }
 
     /// <summary>
@@ -881,6 +1133,7 @@ class WindowMover : Form
     {
         DebugLogger.Info("shutting down");
         base.OnFormClosing(e);
+        _moveSession?.End();
         if (_mouseHookHandle != IntPtr.Zero) Win32.UnhookWindowsHookEx(_mouseHookHandle);
         if (_keyboardHookHandle != IntPtr.Zero) Win32.UnhookWindowsHookEx(_keyboardHookHandle);
         _trayIcon?.Dispose();
