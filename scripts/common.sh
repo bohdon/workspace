@@ -29,7 +29,7 @@ grey=$'\e[90m'
 blue=$'\e[94m'
 white=$'\e[97m'
 
-# shared utilities (multiselect, selected, confirm, link)
+# shared utilities (multiselect, choice, selected, confirm, link)
 . "${workspace_dir}/prefs/shell/common/utils.sh"
 
 install_pkgs() {
@@ -66,7 +66,7 @@ gather_apps() {
     echo -e "\n${bold}Select prefs to gather${reset}"
 
     declare -a apps=()
-    multiselect apps $ALL_APPS
+    multiselect apps $ALL_APPS || return 0
 
     if [ ${#apps[@]} -eq 0 ]; then
         echo "${grey}No apps selected${reset}"

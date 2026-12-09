@@ -7,8 +7,8 @@ source "$script_dir/setup_mac_apps.sh"
 source "$script_dir/setup_mac_workspace.sh"
 
 # collect every menu first, so nothing changes until all choices are made
-collect_apps
-collect_workspace
+collect_apps || exit 0
+collect_workspace || exit 0
 
 if confirm; then
     apply_apps
