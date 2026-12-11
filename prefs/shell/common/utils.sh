@@ -97,11 +97,37 @@ multiselect() {
 }
 
 # show a single-select choice menu
-# usage: choice RESULT_VAR "A" "B" ...
+# usage: choice [options] RESULT_VAR "A" "B" ...
+# options:
+#   -d, --default VALUE     pre-select the option matching VALUE
+#   -p, --prefix ARRAY      parallel array of per-option prefixes (e.g. icons/swatches)
+#   -v, --preview FUNC      callback `FUNC index value` to render a live preview line above the menu
 choice() {
+    local _default="" _prefix_arr="" _preview=""
+    while [[ $1 == -* ]]; do
+        case $1 in
+            -d|--default) _default="$2"; shift 2;;
+            -p|--prefix)  _prefix_arr="$2"; shift 2;;
+            -v|--preview) _preview="$2"; shift 2;;
+            --)           shift; break;;
+            *)            echo "choice: unknown option '$1'" >&2; return 1;;
+        esac
+    done
+
     local -n _out=$1; shift
-    local opts=("$@") n=$# cur=0 i key box ptr label_style
+    local opts=("$@") n=$# cur=0 i key box ptr label_style prefix=""
+    if [[ -n "$_prefix_arr" ]]; then
+        local -n _prefixes="$_prefix_arr"
+    fi
+    if [[ -n "$_default" ]]; then
+        for ((i=0; i<n; i++)); do
+            if [[ "${opts[i]}" == "$_default" ]]; then cur=$i; break; fi
+        done
+    fi
+
     local reset=$'\e[0m' ul=$'\e[4m' grey=$'\e[90m' blue=$'\e[94m' white=$'\e[97m'
+    local loop_lines=$n
+    [[ -n "$_preview" ]] && loop_lines=$(( n + 2 ))
 
     # hide cursor, show it on return
     tput civis; trap 'tput cnorm' RETURN
@@ -110,12 +136,20 @@ choice() {
     printf ' %s[↑/↓] navigate • [enter] confirm • [esc] cancel%s\n\n' "$grey" "$reset"
 
     while true; do
+        if [[ -n "$_preview" ]]; then
+            printf '\r\033[K'
+            "$_preview" "$cur" "${opts[cur]}"
+            printf '\n\n'
+        fi
+
         for ((i=0; i<n; i++)); do
             ptr=" "; label_style="$white"; box="${grey}○${reset}"
             if [[ $i == "$cur" ]]; then
                 ptr="❯"; label_style="${white}${ul}"; box="${blue}●${reset}"
             fi
-            printf '\r\033[K %s%s%s %s %s%s%s\n' "$white" "$ptr" "$reset" "$box" "$label_style" "${opts[i]}" "$reset"
+            prefix=""
+            [[ -n "$_prefix_arr" ]] && prefix="${_prefixes[i]}"
+            printf '\r\033[K %s%s%s %s %s%s%s%s\n' "$white" "$ptr" "$reset" "$box" "$prefix" "$label_style" "${opts[i]}" "$reset"
         done
 
         # one raw keypress without echo; Enter reads as an empty string
@@ -128,21 +162,23 @@ choice() {
             # down or j: next row, wrapping around
             '[B'|j) cur=$(( (cur + 1) % n ));;
             # Enter confirms: erase help + blank line + menu and park cursor under the prompt
-            '')     printf '\033[%dA\r\033[J' "$((n + 2))"; break;;
+            '')     printf '\033[%dA\r\033[J' "$((loop_lines + 2))"; break;;
             # Esc cancels: erase menu, clear output, and return non-zero
             esc)
-                printf '\033[%dA\r\033[J' "$((n + 2))"
+                printf '\033[%dA\r\033[J' "$((loop_lines + 2))"
                 _out=""
                 printf '  %s\n\n' "${grey}cancelled${reset}"
                 return 1
                 ;;
         esac
-        # move back up n lines so the next redraw overwrites the menu in place
-        printf '\033[%dA' "$n"
+        # move back up loop_lines so the next redraw overwrites the menu in place
+        printf '\033[%dA' "$loop_lines"
     done
 
     _out="${opts[cur]}"
-    printf '  %s•%s %s%s%s\n\n' "$blue" "$reset" "$white" "$_out" "$reset"
+    prefix=""
+    [[ -n "$_prefix_arr" ]] && prefix="${_prefixes[cur]}"
+    printf '  %s•%s %s%s%s%s\n\n' "$blue" "$reset" "$prefix" "$white" "$_out" "$reset"
 }
 
 # Return true if an item is in an array.

@@ -5,6 +5,98 @@ export PATH="$PATH:$HOME/bin:${workspace_dir}/bin"
 # shared utilities (multiselect, selected, confirm, link)
 . "${workspace_dir}/prefs/shell/common/utils.sh"
 
+# set single-line prompt using per-host color from ~/.prompt_color (default green)
+_set_prompt() {
+    local host_color="01;32"
+    if [[ -f "$HOME/.prompt_color" ]]; then
+        local saved
+        IFS= read -r saved < "$HOME/.prompt_color"
+        [[ -n "$saved" ]] && host_color="$saved"
+    fi
+    if [[ -n "$PROJ" ]]; then
+        PS1='\[\033]0;(${PROJ}) \W\007\033[35m\]($PROJ)\[\033[00m\] \[\033['"${host_color}"'m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
+    else
+        PS1='\[\033]0;\W\007\033['"${host_color}"'m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
+    fi
+}
+_set_prompt
+
+# interactive color picker for the current prompt
+# usage: prompt-color [name|reset]
+prompt-color() {
+    local color_file="$HOME/.prompt_color"
+    local -a names=(
+        "Green" "Mint" "Teal" "Cyan"
+        "Sky" "Blue" "Lavender" "Purple"
+        "Magenta" "Pink" "Coral" "Red"
+        "Orange" "Amber" "Yellow" "Lime"
+    )
+    local -a codes=(
+        "01;32" "01;38;5;42" "01;38;5;36" "01;38;5;44"
+        "01;38;5;75" "01;38;5;39" "01;38;5;141" "01;38;5;170"
+        "01;38;5;207" "01;38;5;211" "01;38;5;203" "01;38;5;196"
+        "01;38;5;208" "01;38;5;214" "01;38;5;220" "01;38;5;118"
+    )
+    local n=${#names[@]} i
+
+    # optional direct argument: color name or 'reset'
+    if [[ -n "$1" ]]; then
+        local arg="${1,,}"
+        if [[ "$arg" == "reset" ]]; then
+            command rm -f "$color_file"
+            _set_prompt
+            return 0
+        fi
+        for ((i = 0; i < n; i++)); do
+            if [[ "${names[i],,}" == "$arg" ]]; then
+                printf '%s\n' "${codes[i]}" > "$color_file"
+                _set_prompt
+                return 0
+            fi
+        done
+        echo "Unknown color '$1'. Available: ${names[*],,} (or 'reset')" >&2
+        return 1
+    fi
+
+    # find currently active color name and build swatches
+    local current="01;32" default_name="${names[0]}"
+    if [[ -f "$color_file" ]]; then
+        local saved
+        IFS= read -r saved < "$color_file"
+        [[ -n "$saved" ]] && current="$saved"
+    fi
+    local -a swatches=()
+    for ((i = 0; i < n; i++)); do
+        [[ "${codes[i]}" == "$current" ]] && default_name="${names[i]}"
+        swatches+=($'\e['"${codes[i]}"$'m██\e[0m ')
+    done
+
+    local user="${USER:-$(whoami)}"
+    local host="${HOSTNAME:-$(hostname)}"
+    host="${host%%.*}"
+    local proj_prefix=""
+    [[ -n "$PROJ" ]] && proj_prefix=$'\e[35m('"${PROJ}"$')\e[0m '
+
+    _prompt_color_preview() {
+        printf '   %s\e[%sm%s@%s\e[0m:\e[01;34m~\e[0m$ ' "$proj_prefix" "${codes[$1]}" "$user" "$host"
+    }
+
+    local chosen rc=0
+    if choice --default "$default_name" --prefix swatches --preview _prompt_color_preview chosen "${names[@]}"; then
+        for ((i = 0; i < n; i++)); do
+            if [[ "${names[i]}" == "$chosen" ]]; then
+                printf '%s\n' "${codes[i]}" > "$color_file"
+                _set_prompt
+                break
+            fi
+        done
+    else
+        rc=1
+    fi
+    unset -f _prompt_color_preview
+    return $rc
+}
+
 # cd aliases
 alias ..='cd ..'
 alias ...='cd ../..'
@@ -117,7 +209,7 @@ sp() {
     fi
 
     # include project name in prompt
-    PS1='\[\033]0;(${PROJ}) \W\007\033[35m\]($PROJ)\[\033[00m\] \[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
+    _set_prompt
 
     # cd to default root
     if [[ ! -z ${SETPROJ_ROOT} ]]; then
