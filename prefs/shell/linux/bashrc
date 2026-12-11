@@ -7,3 +7,5 @@ workspace_dir=$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/../../..")
 
 # source common bashrc
 . $workspace_dir/prefs/shell/common/bashrc
+
+alias wifis="nmcli -f IN-USE,SSID,CHAN,FREQ,RATE,SIGNAL,BARS dev wifi list | grep -E 'IN-USE|^\*'"
