@@ -1,6 +1,6 @@
 #! /bin/bash
 
-ALL_APPS="code zed"
+ALL_APPS="code zed ptyxis"
 
 code_gather() {
     local code_dir="$HOME/.config/Code/User"
@@ -14,6 +14,10 @@ zed_gather() {
 
     gather "$zed_dir/keymap.json" "prefs/Zed/keymap.json"
     gather "$zed_dir/settings.json" "prefs/Zed/settings.json"
+}
+
+ptyxis_gather() {
+    bash "${workspace_dir}/prefs/Ptyxis/gather.sh"
 }
 
 # run gathers for the app given, or prompt for which apps to gather

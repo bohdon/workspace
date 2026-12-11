@@ -3,7 +3,7 @@
 collect_workspace() {
     echo "Select workspace features"
     declare -ga chosen_ws=()
-    multiselect chosen_ws "bashrc" "Keybindings" "Mouse prefs" "Caps Lock as Control" "VS Code prefs" "Zed prefs" "gitconfig"
+    multiselect chosen_ws "bashrc" "Ptyxis prefs" "Keybindings" "Mouse prefs" "Caps Lock as Control" "VS Code prefs" "Zed prefs" "gitconfig"
 }
 
 apply_workspace() {
@@ -11,6 +11,10 @@ apply_workspace() {
 
     if selected chosen_ws "bashrc"; then
         install_bashrc "${workspace_dir}/prefs/shell/${platform}/bashrc"
+    fi
+
+    if selected chosen_ws "Ptyxis prefs"; then
+        bash "${workspace_dir}/prefs/Ptyxis/install.sh"
     fi
 
     if selected chosen_ws "Keybindings"; then
