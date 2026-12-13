@@ -3,7 +3,7 @@
 collect_workspace() {
     echo "Select workspace features"
     declare -ga chosen_ws=()
-    multiselect chosen_ws "bashrc" "Terminal prefs" "gitconfig" "Explorer prefs" "Theme prefs" "Mouse prefs" "Caps Lock as Control" "VS Code prefs" "Zed prefs" "WindowMover / AlwaysOnTop"
+    multiselect chosen_ws "bashrc" "Terminal prefs" "gitconfig" "Explorer prefs" "Theme prefs" "Mouse prefs" "Caps Lock as Control" "Debloat Windows" "VS Code prefs" "Zed prefs" "WindowMover / AlwaysOnTop"
 }
 
 apply_workspace() {
@@ -42,6 +42,10 @@ apply_workspace() {
 
     if selected chosen_ws "Caps Lock as Control"; then
         regedit.exe "prefs/Windows/CapsLockMappedToControl.reg"
+    fi
+
+    if selected chosen_ws "Debloat Windows"; then
+        powershell -ExecutionPolicy Bypass -File "prefs/Windows/DebloatWindows.ps1"
     fi
 
     if selected chosen_ws "VS Code prefs"; then

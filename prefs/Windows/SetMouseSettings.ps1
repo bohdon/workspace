@@ -1,8 +1,11 @@
+. "$PSScriptRoot\RegistryHelpers.ps1"
 
-# set mouse sensitivity to 1.0
-Set-ItemProperty -Path "HKCU:\Control Panel\Mouse" -Name MouseSensitivity -Type String -Value 10 # default 10
+$mouse = "HKCU:\Control Panel\Mouse"
 
-# disable mouse acceleration
-Set-ItemProperty -Path "HKCU:\Control Panel\Mouse" -Name MouseSpeed -Type String -Value 0 # default 1
-Set-ItemProperty -Path "HKCU:\Control Panel\Mouse" -Name MouseThreshold1 -Type String -Value 0 # default 6
-Set-ItemProperty -Path "HKCU:\Control Panel\Mouse" -Name MouseThreshold2 -Type String -Value 0 # default 10
+# Set mouse sensitivity to 1.0
+Set-RegValue $mouse MouseSensitivity "10" -Type String # default 10
+
+# Disable mouse acceleration
+Set-RegValue $mouse MouseSpeed      "0" -Type String # default 1
+Set-RegValue $mouse MouseThreshold1 "0" -Type String # default 6
+Set-RegValue $mouse MouseThreshold2 "0" -Type String # default 10
