@@ -8,11 +8,13 @@ a modifier.
 | Combo                                | Action                    |
 |--------------------------------------|---------------------------|
 | `Win` + Left-drag                    | Move window               |
-| `Win` + Middle-drag                  | Resize window             |
-| `Win` + Right-click                  | Maximize / restore window |
+| `Win` + Right-drag                   | Resize window             |
+| `Win` + Middle-click                 | Maximize / restore window |
 | `Win` + `Alt` + Right-click          | Minimize window           |
 | `Win` + `Ctrl` + Right-click         | Close window              |
 | Hold `Shift` while moving / resizing | Snap to screen edges      |
+
+Use the system tray icon to toggle **MMB Resize, RMB Maximize/Restore** (saved to `%APPDATA%\WindowMover\settings.json`). Minimize and Close remain on Right-click.
 
 ## Requirements
 

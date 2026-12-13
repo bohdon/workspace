@@ -1,9 +1,9 @@
 // WindowMover - move/resize/edit Windows with Win key and mouse.
 
-// Hotkeys
+// Hotkeys (resize & maximize can be swapped from the tray menu)
 //   Win-LMB: Move window
-//   Win-MMB: Resize window
-//   Win-RMB: Maximize / restore window
+//   Win-RMB: Resize window
+//   Win-MMB: Maximize / restore window
 //   Win-Alt-RMB: Minimize window
 //   Win-Ctrl-RMB: Close window
 
@@ -445,8 +445,11 @@ class WindowMover : Form
     /// </summary>
     private HashSet<MouseButton> _activeMouseDowns = [];
 
-    /// <summary>System tray icon for visibility / exit.</summary>
+    /// <summary>System tray icon for visibility / settings / exit.</summary>
     private NotifyIcon _trayIcon;
+
+    /// <summary>Persisted user settings.</summary>
+    private readonly WindowMoverSettings _settings;
 
     public WindowMover()
     {
@@ -459,7 +462,20 @@ class WindowMover : Form
 
         Win32.SetProcessDpiAwarenessContext(Win32.DPI_PER_MONITOR_AWARE_V2);
 
-        // System tray icon - shows the app is running and provides an Exit option
+        _settings = WindowMoverSettings.Load();
+
+        var swapButtonsItem = new ToolStripMenuItem("MMB Resize, RMB Maximize/Restore")
+        {
+            CheckOnClick = true,
+            Checked = _settings.SwapResizeAndMaximize,
+        };
+        swapButtonsItem.Click += (_, _) =>
+        {
+            _settings.SwapResizeAndMaximize = swapButtonsItem.Checked;
+            _settings.Save();
+        };
+
+        // System tray icon - shows the app is running and provides settings & Exit
         _trayIcon = new NotifyIcon
         {
             Icon = LoadAppIcon(),
@@ -467,7 +483,12 @@ class WindowMover : Form
             Visible = true,
             ContextMenuStrip = new ContextMenuStrip
             {
-                Items = { new ToolStripMenuItem("Exit", null, (_, _) => Application.Exit()) }
+                Items =
+                {
+                    swapButtonsItem,
+                    new ToolStripSeparator(),
+                    new ToolStripMenuItem("Exit", null, (_, _) => Application.Exit()),
+                }
             }
         };
 
@@ -571,6 +592,9 @@ class WindowMover : Form
         if (!IsWinDown() || _drag.IsActive)
             return false;
 
+        MouseButton resizeButton = _settings.SwapResizeAndMaximize ? MouseButton.Middle : MouseButton.Right;
+        MouseButton maximizeButton = _settings.SwapResizeAndMaximize ? MouseButton.Right : MouseButton.Middle;
+
         bool actionHandled = false;
         if (button == MouseButton.Right && IsKeyDown(Win32.VK_MENU))
         {
@@ -582,7 +606,7 @@ class WindowMover : Form
             DebugLogger.Info("> Closing");
             actionHandled = CloseWindow();
         }
-        else if (button == MouseButton.Right)
+        else if (button == maximizeButton)
         {
             DebugLogger.Info("> Toggling maximize");
             actionHandled = ToggleMaximize();
@@ -599,12 +623,9 @@ class WindowMover : Form
         IntPtr hWnd = RootWindowFromPoint(pt);
         DebugLogger.DumpWindow("Drag start cursor", hWnd);
 
-        bool dragStarted = button switch
-        {
-            MouseButton.Left => TryStartMoveDrag(hWnd, pt),
-            MouseButton.Middle => TryStartResizeDrag(hWnd, pt),
-            _ => false
-        };
+        bool dragStarted = button == MouseButton.Left
+            ? TryStartMoveDrag(hWnd, pt)
+            : button == resizeButton && TryStartResizeDrag(hWnd, pt, button);
 
         if (!dragStarted)
             return false;
@@ -912,7 +933,7 @@ class WindowMover : Form
     /// <summary>
     /// Start a window resize if possible
     /// </summary>
-    private bool TryStartResizeDrag(IntPtr hWnd, Win32.POINT pt)
+    private bool TryStartResizeDrag(IntPtr hWnd, Win32.POINT pt, MouseButton button)
     {
         if (!CanModifyWin(hWnd))
         {
@@ -928,11 +949,11 @@ class WindowMover : Form
         var initRect = new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height);
         DebugLogger.Info($"DetectResize: rect: {rect.Left},{rect.Top}) {rect.Width}x{rect.Height}");
 
-        StartResizeDrag(hWnd, pt, initRect);
+        StartResizeDrag(hWnd, pt, initRect, button);
         return true;
     }
 
-    private void StartResizeDrag(IntPtr hWnd, Win32.POINT pt, Rectangle initRect)
+    private void StartResizeDrag(IntPtr hWnd, Win32.POINT pt, Rectangle initRect, MouseButton button)
     {
         bool shouldSnap = IsKeyDown(Win32.VK_SHIFT);
         bool useNative = !shouldSnap;
@@ -940,7 +961,7 @@ class WindowMover : Form
         int sessionId = ++_dragSessionId;
         _drag.IsActive = true;
         _drag.SessionId = sessionId;
-        _drag.Button = MouseButton.Middle;
+        _drag.Button = button;
         _drag.Type = DragType.Resize;
         _drag.Target = hWnd;
         _drag.StartPos = pt;
