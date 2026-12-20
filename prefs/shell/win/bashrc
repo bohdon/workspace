@@ -44,6 +44,43 @@ ue-cmd() {
     "${UE_ROOT}/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" "${UE_PROJ_NAME}" -stdout -FullStdOutLogOutput "$@"
 }
 
+# Run Unreal automation tests by name/filter (e.g. `ue-tests MyPlugin` or `ue-tests MyPlugin.Core MyPlugin.Net`)
+ue-tests() {
+    if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+        echo "Usage: ue-tests <TestFilter...> [ExtraUEArgs...]"
+        echo "  e.g. ue-tests MyPlugin"
+        echo "  e.g. ue-tests MyPlugin.Core MyPlugin.Net"
+        return 1
+    fi
+
+    local -a filters=()
+    local -a extra_args=()
+    local arg
+    for arg in "$@"; do
+        if [[ "$arg" == -* ]]; then
+            extra_args+=("$arg")
+        else
+            filters+=("$arg")
+        fi
+    done
+
+    if [[ ${#filters[@]} -eq 0 ]]; then
+        echo "ue-tests: at least one test filter is required" >&2
+        return 1
+    fi
+
+    local IFS='+'
+    local filter="${filters[*]}"
+    unset IFS
+
+    ue-cmd \
+        -ExecCmds="Automation RunTests ${filter}" \
+        -unattended -nopause -nop4 -nosplash -NullRHI \
+        -testexit="Automation Test Queue Empty" \
+        "${extra_args[@]}" | _ue-color "LogAutomation"
+    return "${PIPESTATUS[0]}"
+}
+
 # Run BuildAndTestProject.xml for Development Editor, Development, Test, and Shipping configs
 # Use any combination of `dtse` args (dev, test, shipping editor), e.g. `ue-build de` for dev + editor only
 # Run with -ListOnly to view other targets
