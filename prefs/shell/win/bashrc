@@ -31,14 +31,19 @@ alias ue-appdata='code "${HOME}/AppData/Roaming/Unreal Engine/" "${HOME}/AppData
 alias ue-logs='code "${UE_PROJ_ROOT}/Saved/Logs" "${UE_ROOT}/Engine/Programs/AutomationTool/Saved/Logs" "${UE_ROOT}/Engine/Programs/UnrealBuildTool"'
 
 _ue-launch() {
-    local sub="$1" exe="$2"; shift 2
+    local sub="$1" exe="$2" editor_flag="$3"; shift 3
+    if [[ "$1" == "-e" ]]; then
+        shift
+        start "${UE_ROOT}/Engine/Binaries/Win64/UnrealEditor.exe" "${UE_PROJ_NAME}" "$@" "${editor_flag}" -skipcompile -log
+        return
+    fi
     local base="Saved/StagedBuilds"
     if [[ "$1" == "-a" ]]; then base="Artifacts"; shift; fi
-    start "${UE_PROJ_ROOT}/${base}/${sub}/${exe}" -log "$@"
+    start "${UE_PROJ_ROOT}/${base}/${sub}/${exe}" "$@" -log
 }
 
-game()   { _ue-launch Windows "${UE_PROJ_NAME}.exe" "$@"; }
-server() { _ue-launch WindowsServer "${UE_PROJ_NAME}Server.exe" "$@"; }
+game()   { _ue-launch Windows "${UE_PROJ_NAME}.exe" -game "$@"; }
+server() { _ue-launch WindowsServer "${UE_PROJ_NAME}Server.exe" -server "$@"; }
 
 ue-cmd() {
     "${UE_ROOT}/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" "${UE_PROJ_NAME}" -stdout -FullStdOutLogOutput "$@"
