@@ -161,7 +161,7 @@ ue-package() {
 
 ue-package-server() {
     platform="Win64"
-    ue-package "$1" "${UE_PROJ_NAME} Stage ${platform};${UE_PROJ_NAME} Stage ${platform} Server"
+    ue-package "$1" "${UE_PROJ_NAME} Stage ${platform} Server"
 }
 
 # Sync latest Horde staged builds to {UE_PROJ_ROOT}/Artifacts/<Platform>
