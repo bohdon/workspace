@@ -86,46 +86,25 @@ ue-tests() {
     return "${PIPESTATUS[0]}"
 }
 
-# Run BuildAndTestProject.xml for Development Editor, Development, Test, and Shipping configs
-# Use any combination of `dtse` args (dev, test, shipping editor), e.g. `ue-build de` for dev + editor only
-# Run with -ListOnly to view other targets
+# Run BuildAndTestProject.xml to compile Editor, Game, and Server across Development+Test+Shipping
+# Extra args pass through and override defaults (e.g. -set:TargetConfigurations=Development, -ListOnly)
 ue-build() {
-    script="${UE_BUILD_SCRIPT:-Engine/Build/Graph/Tasks/BuildAndTestProject.xml}"
-    # default to game target only
-    target="${UE_PROJ_NAME} Compile Editor Win64;${UE_PROJ_NAME} Compile Win64"
-    configs="Development"
-    args=""
-
-    if [[ -n "$*" ]]; then
-        target=""
-        configs=""
-
-        if [[ ${1,,} = "-listonly" ]]; then
-            # dont configure target or configs when running -ListOnly
-            args="-ListOnly"
-        else
-            # parse 'dts' for configs, and game target
-            configs=$(_ue-get-configs "$1")
-            if [[ $configs ]]; then
-                target="${UE_PROJ_NAME} Compile Win64"
-            fi
-            # parse 'e' for editor target
-            if [[ $* == *e* ]]; then
-                target="${UE_PROJ_NAME} Compile Editor Win64;$target"
-            fi
-            shift
-        fi
+    local script="${UE_BUILD_SCRIPT:-Engine/Build/Graph/Tasks/BuildAndTestProject.xml}"
+    local platform="Win64"
+    local target="${UE_PROJ_NAME} Compile Editor ${platform};${UE_PROJ_NAME} Compile ${platform};${UE_PROJ_NAME} Compile ${platform} Server"
+    if [[ -n "$1" && "$1" != -* ]]; then
+        target="$1"
+        shift
     fi
-
     uat BuildGraph \
         -Script="${script}" \
         -set:ProjectName="${UE_PROJ_NAME}" \
         -set:ProjectPath="${UE_PROJ_ROOT}" \
-        -set:TargetPlatforms=Win64 \
-        -set:TargetConfigurations="${configs}" \
+        -set:TargetPlatforms="${platform}" \
+        -set:TargetConfigurations="Development+Test+Shipping" \
         -set:GenericCompileArguments="-Verbose" \
         -Target="${target}" \
-        ${args} | _ue-color
+        "$@" | _ue-color
 }
 
 # Run a Windows incremental cook
@@ -138,21 +117,22 @@ ue-cook() {
 }
 
 # Run BuildAndTestProject.xml to build, cook, and stage for Windows
+# Extra args pass through and override defaults (e.g. -set:PackageConfigurations=Shipping)
 ue-package() {
-    script="${UE_BUILD_SCRIPT:-Engine/Build/Graph/Tasks/BuildAndTestProject.xml}"
-    platform="Win64"
-    target="${2:-${UE_PROJ_NAME} Stage ${platform}}"
-    configs=$(_ue-get-configs "$1")
-    configs=${configs:-Development}
-    shift
-    shift
+    local script="${UE_BUILD_SCRIPT:-Engine/Build/Graph/Tasks/BuildAndTestProject.xml}"
+    local platform="Win64"
+    local target="${UE_PROJ_NAME} Stage ${platform}"
+    if [[ -n "$1" && "$1" != -* ]]; then
+        target="$1"
+        shift
+    fi
     uat BuildGraph \
         -Script="${script}" \
         -set:ProjectName="${UE_PROJ_NAME}" \
         -set:ProjectPath="${UE_PROJ_ROOT}" \
         -set:TargetName="${UE_PROJ_NAME}" \
         -set:TargetPlatforms="${platform}" \
-        -set:PackageConfigurations="${configs}" \
+        -set:PackageConfigurations="Development" \
         -set:GenericCompileArguments="-Verbose" \
         -set:ExtraCookArguments="-cookincremental" \
         -Target="${target}" \
@@ -160,8 +140,7 @@ ue-package() {
 }
 
 ue-package-server() {
-    platform="Win64"
-    ue-package "$1" "${UE_PROJ_NAME} Stage ${platform} Server"
+    ue-package "${UE_PROJ_NAME} Stage Win64 Server" "$@"
 }
 
 # Sync latest Horde staged builds to {UE_PROJ_ROOT}/Artifacts/<Platform>
@@ -260,21 +239,6 @@ horde-sync() {
 # Sync selected Horde builds and launch them
 horde-run() {
     horde-sync --run "$@"
-}
-
-# Parse for d, t, or s and return `Development+Test+Shipping`
-_ue-get-configs() {
-    configs=""
-    if [[ $1 == *d* ]]; then
-        configs="Development"
-    fi
-    if [[ $1 == *t* ]]; then
-        configs="$configs+Test"
-    fi
-    if [[ $1 == *s* ]]; then
-        configs="$configs+Shipping"
-    fi
-    echo $configs
 }
 
 _ue-color() {
