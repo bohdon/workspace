@@ -97,6 +97,7 @@ ue-build() {
         shift
     fi
     uat BuildGraph \
+        -p4 \
         -Script="${script}" \
         -set:ProjectName="${UE_PROJ_NAME}" \
         -set:ProjectPath="${UE_PROJ_ROOT}" \
@@ -127,6 +128,7 @@ ue-package() {
         shift
     fi
     uat BuildGraph \
+        -p4 \
         -Script="${script}" \
         -set:ProjectName="${UE_PROJ_NAME}" \
         -set:ProjectPath="${UE_PROJ_ROOT}" \
