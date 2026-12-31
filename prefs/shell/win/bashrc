@@ -139,10 +139,26 @@ ue-package() {
         -set:ExtraCookArguments="-cookincremental" \
         -Target="${target}" \
         "$@" | _ue-color "LogCook" "(config file|LogIoStore|LogZen)"
+    # don't leave MSBuild workers around to compete with the next build
+    # (must be UE's bundled dotnet - the system one can't shut these down)
+    local ue_dotnet=("$UE_ROOT"/Engine/Binaries/ThirdParty/DotNet/*/win-x64/dotnet.exe)
+    "${ue_dotnet[0]}" build-server shutdown >/dev/null 2>&1
 }
 
 ue-package-server() {
     ue-package "${UE_PROJ_NAME} Stage Win64 Server" "$@"
+}
+
+# Fast package for iterating on code and content: still compiles non-editor targets and
+# cooks everything, but skips the editor build and the global shader pass
+ue-package-fast() {
+    (
+        export UE_SKIP_UBT_SDK_SETUP=1
+        ue-package \
+            -set:SkipEditorBuild=true \
+            -set:ExtraCookArguments="-cookincremental -ForceDisableSaveGlobalShaders" \
+            "$@"
+    )
 }
 
 # Sync latest Horde staged builds to {UE_PROJ_ROOT}/Artifacts/<Platform>
